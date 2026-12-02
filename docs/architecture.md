@@ -61,6 +61,7 @@ tldl-summaries/
 ├─ src/                       # frontend (React + TS, Vite)
 │  ├─ pages/                  # Import / Result / History / Contexts / Settings
 │  ├─ components/             # SegmentList, Progress…
+│  ├─ export.ts               # F8 : contenus d'export (txt / md / srt / json)
 │  └─ api/tauri.ts           # appels aux commands
 ├─ models/                    # modèles GGUF (hors git)
 ├─ assets/ffmpeg/             # binaires FFmpeg par OS
@@ -238,7 +239,7 @@ téléchargements opt-in, estimation RAM/VRAM, profils
 | ADR-005 | Frontend : **React + TypeScript** (Vite) | ✅ décidé |
 | ADR-006 | Historique : **SQLite** local (rusqlite `bundled`) | ✅ décidé |
 | ADR-007 | Zéro télémétrie, zéro cloud | ✅ décidé (C1) |
-| ADR-008 | Diarisation (F9) : **ONNX Runtime chargé au runtime** (`load-dynamic`, dlopen du prébuild embarqué) + clustering en Rust (alt. pyannote / 3D-Speaker — Python) | ✅ décidé |
+| ADR-008 | Diarisation (F9) : **ONNX Runtime chargé au runtime** (`load-dynamic`, dlopen du prébuild embarqué) + clustering en Rust (alt. pyannote — Python ; 3D-Speaker — ONNX, écarté au bench F12) | ✅ décidé |
 
 ## 9. Alternatives écartées (pour mémoire)
 
@@ -248,7 +249,8 @@ téléchargements opt-in, estimation RAM/VRAM, profils
 | faster-whisper (Python/CTranslate2) | embarque un runtime Python, packaging plus lourd que le C pur |
 | WhisperKit | macOS/iOS uniquement |
 | Ollama | un démon séparé — écarté au profit d'un processus unique (ADR-003) |
-| pyannote 3.1 / 3D-Speaker (Python/PyTorch) | diarisation (F9) : embarque un runtime Python — même raison que faster-whisper (ADR-008) |
+| pyannote 3.1 (Python/PyTorch) | diarisation (F9) : embarque un runtime Python — même raison que faster-whisper (ADR-008) |
+| 3D-Speaker ECAPA-TDNN | diarisation (F9) : l'export ONNX est viable (axes dynamiques, drop-in) mais **écarté au bench F12** — ne sépare pas non plus boulangerie (cf. models.md §7) |
 | LLM ≥ 13B | hors C3, sauf profil « Puissant » |
 
 ## 10. Prérequis de build (développeur)
@@ -328,6 +330,9 @@ charge sans manifest v6.
 ```
 tldl-e2e <fichier_média> [dossier_ffmpeg]     # pipeline complet (F3)
 TLDL_E2E_LLM=<id>                            # modèle LLM (sinon qwen25-7b-q4)
+TLDL_E2E_DIAR=<N>                           # F9 : vide = off, 0 = auto, N = exactement N
+TLDL_E2E_LANG=<code>                         # langue ASR du mode pipeline (sinon auto — l'app lit sa config)
+TLDL_E2E_GPU=1                               # GPU du mode pipeline (sinon CPU ; résolu par `gpu::resolve` comme l'app)
 tldl-e2e download <id> <url>                 # F11 : moteur models::download
 tldl-e2e delete <id>                         # F11 : moteur models::delete
 tldl-e2e history                             # F7 : storage save/list/get/search
@@ -347,9 +352,10 @@ repo `assets/ffmpeg/` → PATH). `TLDL_E2E_LLM` est l'identifiant du GGUF
 
 Modes :
 
-- **pipeline** : sonde → WAV 16 kHz → transcription → résumé (LLM réel si
-  GGUF posé ; sinon dégradation gracie — transcription conservée +
-  bannière « modèle LLM absent »).
+- **pipeline** : sonde → WAV 16 kHz → transcription → diarisation (F9,
+  si `TLDL_E2E_DIAR`) → résumé (LLM réel si GGUF posé ; sinon
+  dégradation gracie — transcription conservée + bannière « modèle LLM
+  absent »).
 - **download** : vrai moteur `models::download` (HTTP local
   `HttpListener` ou HTTPS réel) ; assertion `taille disque =
   progression = Content-Length`, pas de résidu `.part` en cas d'échec.

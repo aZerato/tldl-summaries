@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::{asr, diar, llm, media};
+use crate::{asr, config::LlmProvider, diar, llm, media};
 
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -73,6 +73,10 @@ pub struct PipelineOptions {
     pub diarize: bool,
     /// F9 : nombre d'intervenants forcé ; `0` = auto (détecté).
     pub diar_speakers: u8,
+    /// F17 : provider LLM distant (OpenAI-compatible) — `None` = LLM local
+    /// (llama.cpp) par défaut. Opt-in « à ses risques » (le résumé transite
+    /// sur le réseau).
+    pub llm_provider: Option<LlmProvider>,
 }
 
 /// Exécute le pipeline complet. `progress` est appelé à chaque étape.
@@ -186,30 +190,26 @@ fn run_inner(
         seg.end += section_start;
     }
 
-    // 4) Résumé (llama.cpp, F4) — dégradation gracie si le modèle est absent :
-    //    la transcription reste utilisable (l'app est 100 % locale, chaque
-    //    modèle est indépendant et opt-in).
-    let (summary_markdown, summary_error) =
-        if !crate::models::model_path(crate::models::ModelKind::Llm, &opts.llm_model)
-            .exists()
-        {
-            (
-                String::new(),
-                Some(format!(
-                    "Modèle LLM « {} » introuvable — résumé indisponible. \
-                     Déposez le GGUF dans models/.",
-                    opts.llm_model
-                )),
-            )
-        } else {
+    // 4) Résumé (F4) — LLM local (llama.cpp) **ou** provider distant (F17).
+    //    Dégradation gracie si le modèle local est absent : la transcription
+    //    reste utilisable (chaque modèle est indépendant et opt-in).
+    let llm_model_out = match &opts.llm_provider {
+        // F17 : c'est le modèle **côté provider** qui produit le résumé.
+        Some(p) => p.model.clone(),
+        None => opts.llm_model.clone(),
+    };
+    let (summary_markdown, summary_error) = match &opts.llm_provider {
+        // F17 : provider distant (OpenAI-compatible) — opt-in « à ses
+        // risques » (le prompt + le résumé transitent sur le réseau). Pas de
+        // fichier local : une erreur (réseau, HTTP, réponse vide) passe en
+        // bannière, même pattern que le LLM absent (F4).
+        Some(p) => {
             let cfg = llm::LlmConfig {
-                model: opts.llm_model.clone(),
+                model: p.model.clone(),
                 temperature: opts.temperature,
                 max_tokens: 1024,
+                provider: Some(p.clone()),
             };
-            // Dégradation gracie : une erreur LLM (chargement, dépassement
-            // de contexte, GGUF corrompu) ne doit pas faire perdre la
-            // transcription — le résumé passe en bannière.
             let r = llm::summarize(&tr, &cfg, &opts.context_instructions, opts.n_gpu_layers, &mut |pos, max| {
                 progress(&Progress {
                     step: "llm".into(),
@@ -221,7 +221,44 @@ fn run_inner(
                 Ok(md) => (md, None),
                 Err(e) => (String::new(), Some(e)),
             }
-        };
+        }
+        // LLM local (llama.cpp) — valeur par défaut (100 % local).
+        None => {
+            if !crate::models::model_path(crate::models::ModelKind::Llm, &opts.llm_model)
+                .exists()
+            {
+                (
+                    String::new(),
+                    Some(format!(
+                        "Modèle LLM « {} » introuvable — résumé indisponible. \
+                         Déposez le GGUF dans models/.",
+                        opts.llm_model
+                    )),
+                )
+            } else {
+                // Dégradation gracie : une erreur LLM (chargement,
+                // dépassement de contexte, GGUF corrompu) ne doit pas faire
+                // perdre la transcription — le résumé passe en bannière.
+                let cfg = llm::LlmConfig {
+                    model: opts.llm_model.clone(),
+                    temperature: opts.temperature,
+                    max_tokens: 1024,
+                    provider: None,
+                };
+                let r = llm::summarize(&tr, &cfg, &opts.context_instructions, opts.n_gpu_layers, &mut |pos, max| {
+                    progress(&Progress {
+                        step: "llm".into(),
+                        position: pos as f64,
+                        total: max as f64,
+                    });
+                });
+                match r {
+                    Ok(md) => (md, None),
+                    Err(e) => (String::new(), Some(e)),
+                }
+            }
+        }
+    };
 
     progress(&Progress {
         step: "done".into(),
@@ -234,7 +271,9 @@ fn run_inner(
         summary_markdown,
         summary_error,
         asr_model: opts.asr_model.clone(),
-        llm_model: opts.llm_model.clone(),
+        // F17 : le modèle rapporté est celui qui a produit le résumé —
+        // l'id du provider si actif, sinon l'id local.
+        llm_model: llm_model_out,
         device: opts.device.clone(),
         device_note: opts.device_note.clone(),
         file: input.to_string(),
@@ -328,6 +367,8 @@ pub fn re_summary(
     temperature: f32,
     context_instructions: &str,
     n_gpu_layers: i32,
+    // F17 : provider LLM distant — `None` = LLM local (llama.cpp).
+    llm_provider: Option<&LlmProvider>,
     progress: &mut dyn FnMut(&Progress),
 ) -> Result<String, String> {
     progress(&Progress {
@@ -336,12 +377,17 @@ pub fn re_summary(
         total: 0.0,
     });
     // Le résumé est l'unique produit ici : une erreur LLM (modèle absent,
-    // chargement, crash) est renvoyée telle quelle — pas de repli possible
-    // (la transcription d'origine reste intacte dans l'historique).
+    // chargement, crash, réseau) est renvoyée telle quelle — pas de repli
+    // possible (la transcription d'origine reste intacte dans l'historique).
+    let (model, provider) = match llm_provider {
+        Some(p) => (p.model.clone(), Some(p.clone())),
+        None => (llm_model.to_string(), None),
+    };
     let cfg = llm::LlmConfig {
-        model: llm_model.to_string(),
+        model,
         temperature,
         max_tokens: 1024,
+        provider,
     };
     let r = llm::summarize(
         transcription,
@@ -397,6 +443,8 @@ mod e2e {
                 // F9 : inactif ici — pas de modèle d'intervenants attendu.
                 diarize: false,
                 diar_speakers: 0,
+                // F17 : LLM local ici (le provider distant est opt-in UI).
+                llm_provider: None,
             },
             &mut progress,
         );

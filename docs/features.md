@@ -135,10 +135,43 @@ plein texte, réouverture d'un résultat, suppression d'une entrée.
   `tldl-e2e history` (va-et-retour factice dans un dossier temporaire,
   jamais l'historique réel).
 
-### F8 — Export 📋
+### F8 — Export ✅
 
 Transcription : txt / md / srt (horodatée). Résumé : md / txt.
 Package JSON complet (traçabilité : modèles, versions, date).
+
+- **Accès** : page Résultat — sélecteur « Exporter » à côté de « Copier »
+  (options par onglet — transcription / résumé — + « Package complet
+  .json » dans les deux). Destination = dialog d'enregistrement natif
+  (`save` de `tauri-plugin-dialog`) ; écriture = commande `save_export`
+  (Rust — `std::fs::write`) : le **contenu est construit côté
+  frontend**, qui détient les données du résultat affiché
+  (`src/export.ts` — fonctions pures). Nom proposé : tige du fichier
+  source + extension, même dossier que le source
+  (`<tige>.txt` / `.md` / `.srt` / `.tldl.json`).
+- **Contenus** :
+  - **Transcription .txt** — texte intégral (même contenu que « Copier »).
+  - **Transcription .md** — une ligne par segment :
+    `**Intervenante 1** · 0:04 — texte` (intervenante si diarisation,
+    horloge `m:ss`) ; sans segments (ligne pré-migration) → texte
+    intégral.
+  - **Transcription .srt** — cues standards (index,
+    `HH:MM:SS,mmm --> HH:MM:SS,mmm`, texte) — CRLF entre cues ;
+    l'intervenante (si diarisation) figure dans la réplique
+    (« Intervenante 1: … ») ; **indisponible** (message explicite)
+    sans segments — txt / md / json restent disponibles.
+  - **Résumé .md** — le Markdown du résumé tel quel.
+  - **Résumé .txt** — même contenu, marqueurs Markdown retirés
+    (titres, gras, italique, barré).
+  - **Package complet .json** (`.tldl.json`) — l'enregistrement
+    complet : fichier, durée, section, transcription (texte +
+    segments + intervenantes — même forme que `transcription_json`),
+    résumé, contexte, **modèles (ASR + LLM)**, device, **version de
+    l'app**, date de l'enregistrement (`created`) + date d'export
+    (`exportedAt`) — et, le cas échéant, `diarError`, `deviceNote`,
+    `summaryError`.
+- **Limites** : aperçu navigateur (pas de Tauri) → sélecteur désactivé ;
+  dialog annulé → rien n'est écrit.
 
 ### F9 — Séparation des intervenants (diarisation) ✅
 
@@ -154,13 +187,16 @@ attribuées.
   d'embeddings d'intervenants (ONNX, **F11 opt-in**) + **clustering en
   Rust** (k-moyennes cosinus ; détection auto par le **creux +
   effondrement** de la courbe de fusion — `cargo test` :
-  `diar::tests`, golden JFK 1-voix). Écartés :
-  pyannote / 3D-Speaker — runtime Python + PyTorch (même raison que
-  faster-whisper, architecture.md §9).
+  `diar::tests`, golden JFK 1-voix). Écartés : pyannote — runtime
+  Python + PyTorch (même raison que faster-whisper, architecture.md §9)
+  ; **3D-Speaker** — l'export ONNX est viable (axes dynamiques, contrat
+  `feats`/`embs` identique, drop-in) mais **écarté au bench F12** (ne
+  sépare pas non plus boulangerie — cf. models.md §7).
 - **Modèle** : **Wespeaker ECAPA-TDNN 512** arrêté au bench F12 (export
-  ONNX `voxceleb_ECAPA512.onnx`, embedding 192-d, 24 Mo) — **CAM++
-  écarté** (embeddings de voix réelle quasi orthogonaux — cos 0,198
-  sur JFK ; cf. models.md §7).
+  ONNX `voxceleb_ECAPA512.onnx`, embedding 192-d, 24 Mo) — **CAM++ et
+  3D-Speaker écartés** (CAM++ : embeddings de voix réelle quasi
+  orthogonaux — cos 0,198 sur JFK ; 3D-Speaker : ne sépare pas non plus
+  boulangerie — cf. models.md §7).
 - **Pipeline** : après la transcription, **avant** le décalage de section
   (la WAV porte la section : bornes 0-based), sur la même WAV 16 kHz —
   frontend fbank Wespeaker bit-exact (`diar/fbank.rs`) → **un embedding
@@ -191,11 +227,30 @@ attribuées.
   pas de GPU en v1 (optionnel plus tard : provider CUDA d'ONNX
   Runtime).
 - **Critères (arrêté au bench F12)** : étiquetage correct sur un audio
-  **2 intervenants** — boulangerie auto/N=2 → **2** (E2E), JFK 1-voix
-  auto → **1** (pas de scission — golden `diar::tests`), coût mesuré
-  (7 ms/segment), creux + effondrement arrêtés (`MIN_GAP` = 0,05,
-  `COLLAPSE_RATIO` = 0,55 — models.md §7), N forcé = **exactement N**,
-  modèle absent → dégradation gracie.
+  **2 intervenants** — boulangerie auto/N=2 → **2** (E2E **CPU** ;
+  l'E2E `TLDL_E2E_GPU=1` reproduit l'app — auto → **6**, cf.
+  ci-dessous), JFK 1-voix auto → **1** (pas de scission — golden
+  `diar::tests`), coût mesuré (7 ms/segment), creux + effondrement
+  arrêtés (`MIN_GAP` = 0,05, `COLLAPSE_RATIO` = 0,55 — models.md §7),
+  N forcé = **exactement N**, modèle absent → dégradation gracie.
+- **Parité E2E / app (diagnostic « 6 intervenants »)** : l'ASR **GPU**
+  (config `useGpu: true` de l'app) décale les bornes de segments de
+  ~0,3 s par rapport au CPU (boulangerie : 0/4/6/8/16/… contre
+  0/4,3/6,3/8,3/16,3/…) — les embeddings par segment en changent et le
+  creux de la courbe de fusion glisse de **k=2 (CPU) à k=6 (GPU)** :
+  l'app en **auto** renvoie 6 (mesuré — reproductible bit à bit par
+  `tldl-e2e` `TLDL_E2E_GPU=1 TLDL_E2E_LANG=fr`, même partition
+  [1,5,1,5,1,1] que l'historique app). Le « 6 » n'est ni un bug d'UI
+  (les badges suivent les étiquettes du pipeline) ni un binaire obsolète
+  : c'est la sortie auto de l'app sous GPU, où les deux voix du
+  dialogue ne se séparent pas (models.md §7 — aucun clustering ne le
+  peut). **N forcé = exactement N** dans les deux cas (N=2 →
+  [2,12] GPU, [1,13] CPU).
+- **Statut (décision finale)** : F9 **gardée, off par défaut**
+  (`diarize: false` par défaut dans `config.rs`) — pas de
+  re-ajustage d'`auto_k` pour GPU : le « 6 » en auto sous GPU est un
+  comportement **connu, documenté** (cf. ci-dessus), pas un bug à
+  corriger.
 
 ### F10 — Accélération GPU ✅
 

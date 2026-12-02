@@ -57,6 +57,9 @@ pub async fn run_pipeline(
     // argument de commande) ; le nombre d'intervenants est un argument de
     // commande (demandé au moment de la transcription, 0 = auto).
     let diarize = state.config.lock().unwrap().diarize;
+    // F17 : provider LLM distant — lu dans la config courante (comme le
+    // GPU / la séparation) ; `None` = LLM local par défaut (100 % local).
+    let llm_provider = state.config.lock().unwrap().llm_provider.clone();
     let (asr_model, llm_model, language, temperature, use_gpu) = {
         let c = state.config.lock().unwrap();
         (
@@ -104,6 +107,7 @@ pub async fn run_pipeline(
             section_end,
             diarize,
             diar_speakers,
+            llm_provider,
         };
         pipeline::run(&input_copy, &opts, &mut |p| {
             let _ = app.emit(
@@ -189,6 +193,8 @@ pub async fn re_summarize(
         let c = state.config.lock().unwrap();
         (c.llm_model.clone(), c.temperature, c.use_gpu)
     };
+    // F17 : provider LLM distant (config courante) — `None` = LLM local.
+    let llm_provider = state.config.lock().unwrap().llm_provider.clone();
     let dev = gpu::resolve(use_gpu);
     // Les valeurs consommées par la closure : la closure est `move` — on
     // prélève ce qu'elle utilise, et on garde `dev.name` pour la consignation.
@@ -202,6 +208,7 @@ pub async fn re_summarize(
             temperature,
             &context_instructions,
             n_gpu_layers,
+            llm_provider.as_ref(),
             &mut |p| {
                 let _ = app.emit(
                     "pipeline-progress",
@@ -270,10 +277,95 @@ fn transcription_from_record(rec: &storage::HistoryRecord) -> Result<asr::Transc
     }
 }
 
-/// Catalogue des modèles + état local.
+/// Catalogue des modèles + état local + modèles hors catalogue (F18).
+///
+/// Le catalogue statique (models.rs) est complété par les modèles
+/// téléchargés via URL (config `custom_models`) : ils apparaissent au
+/// sélecteur et sont sélectionnables comme n'importe quel autre modèle.
 #[tauri::command]
-pub fn list_models() -> Vec<models::ModelInfo> {
-    models::status()
+pub fn list_models(state: State<'_, AppState>) -> Vec<models::ModelInfo> {
+    let mut v = models::status();
+    for c in state.config.lock().unwrap().custom_models.iter() {
+        v.push(models::ModelInfo {
+            id: c.id.clone(),
+            kind: c.kind,
+            name: c.name.clone(),
+            size_mb: c.size_mb,
+            quant: "—".into(),
+            ram_gb: 0.0,
+            is_default: false,
+            available: models::model_path(c.kind, &c.id).exists(),
+            source: None,
+        });
+    }
+    v
+}
+
+/// F18 : téléchargement d'un modèle **hors catalogue** via une URL (mode
+/// avancé). Le fichier est posé dans `models/` (même contrat que F11 —
+/// `.part` + renommage atomique, annulation gérée) et le modèle est
+/// **enregistré** (config `custom_models`) pour apparaître au sélecteur et
+/// être sélectionnable.
+///
+/// `kind` : "asr" | "llm" | "diar" — la nature du modèle (pilote le nom de
+/// fichier : `whisper-<id>.bin` / `llm-<id>.gguf` / `diar-<id>.onnx`).
+#[tauri::command]
+pub async fn download_custom_model(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    kind: models::ModelKind,
+    id: String,
+    name: String,
+    size_mb: u32,
+    url: String,
+) -> Result<(), String> {
+    let id = id.trim().to_string();
+    let name = name.trim().to_string();
+    if id.is_empty() || name.is_empty() {
+        return Err("un identifiant et un nom sont requis".into());
+    }
+    if models::catalog().iter().any(|m| m.id == id) {
+        return Err("cet identifiant est déjà au catalogue — choisissez-en un autre".into());
+    }
+    if state.config.lock().unwrap().custom_models.iter().any(|m| m.id == id) {
+        return Err("ce modèle est déjà enregistré (supprimez-le d'abord)".into());
+    }
+    let canceller = models::register_canceller(&id)
+        .map_err(|_| "un téléchargement est déjà en cours pour ce modèle".to_string())?;
+    let id_dl = id.clone();
+    let url_dl = url.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        models::download(kind, &id_dl, &url_dl, canceller.as_ref(), &mut |r, t| {
+            let _ = app.emit(
+                "model-download-progress",
+                &models::DownloadProgress {
+                    id: id_dl.clone(),
+                    received: r,
+                    total: t,
+                },
+            );
+        })
+    })
+    .await
+    .map_err(|_| "téléchargement interrompu".to_string())?;
+    models::deregister_canceller(&id);
+    // `Ok` = téléchargé **ou** annulé : on n'enregistre que si le fichier est
+    // bien là (une annulation n'enregistre rien).
+    let _ = res?;
+    if models::model_path(kind, &id).exists() {
+        let cm = crate::config::CustomModel {
+            id: id.clone(),
+            kind,
+            name,
+            size_mb,
+        };
+        let mut c = state.config.lock().unwrap();
+        if !c.custom_models.iter().any(|m| m.id == id) {
+            c.custom_models.push(cm);
+            c.save().map_err(|e| format!("config : {e}"))?;
+        }
+    }
+    Ok(())
 }
 
 /// Téléchargement d'un modèle (F11, opt-in).
@@ -532,6 +624,16 @@ pub fn list_devices() -> Vec<gpu::DeviceInfo> {
 #[tauri::command]
 pub fn get_config(state: State<'_, AppState>) -> Config {
     state.config.lock().unwrap().clone()
+}
+
+/// F8 : écrit un export au chemin choisi — le contenu (txt / md / srt /
+/// json) est construit **côté frontend**, qui détient les données du
+/// résultat affiché ; le Rust se charge uniquement de l'écriture du
+/// fichier (la destination vient du dialog d'enregistrement natif,
+/// `tauri-plugin-dialog`).
+#[tauri::command]
+pub fn save_export(path: String, content: String) -> Result<(), String> {
+    std::fs::write(&path, content).map_err(|e| format!("écriture de l'export : {e}"))
 }
 
 #[tauri::command]

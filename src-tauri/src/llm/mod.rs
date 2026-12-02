@@ -15,11 +15,15 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone)]
 pub struct LlmConfig {
-    /// Identifiant du modèle (catalogue : models.rs)
+    /// Identifiant du modèle : catalogue local (llama.cpp) si `provider`
+    /// est `None`, **identifiant côté provider** si F17 actif.
     pub model: String,
     /// Résumé déterministe : 0.3 par défaut (cf. docs/models.md)
     pub temperature: f32,
     pub max_tokens: u32,
+    /// F17 : provider LLM distant (OpenAI-compatible) — `None` = LLM local
+    /// (llama.cpp) par défaut. Opt-in « à ses risques » (réseau).
+    pub provider: Option<crate::config::LlmProvider>,
 }
 
 impl Default for LlmConfig {
@@ -28,6 +32,7 @@ impl Default for LlmConfig {
             model: "qwen25-7b-q4".into(),
             temperature: 0.3,
             max_tokens: 1024,
+            provider: None,
         }
     }
 }
@@ -268,9 +273,10 @@ pub fn llm_bin() -> PathBuf {
 /// Produit le résumé Markdown d'une transcription.
 ///
 /// - `context` : contexte de prompt utilisateur (F15), vide = défaut.
-/// - `n_gpu_layers` : offload GPU (F10) ; `-1` = GPU, `0` = CPU.
-/// - `progress` : (tokens produits, max tokens) — relai des lignes
-///   `tldl-progress` émises par `tldl-llm` sur son stderr.
+/// - `cfg.provider` : F17 — `Some` = provider distant (OpenAI-compatible),
+///   `None` = LLM local (llama.cpp).
+/// - `n_gpu_layers` : offload GPU (F10) ; `-1` = GPU, `0` = CPU (local seul).
+/// - `progress` : (tokens produits, max tokens).
 pub fn summarize(
     transcription: &Transcription,
     cfg: &LlmConfig,
@@ -278,7 +284,44 @@ pub fn summarize(
     n_gpu_layers: i32,
     progress: &mut dyn FnMut(u32, u32),
 ) -> Result<String, String> {
-    let model_file = crate::models::model_path(crate::models::ModelKind::Llm, &cfg.model);
+    let prompt = build_prompt(transcription, context);
+    let text = match &cfg.provider {
+        // F17 : provider distant — le prompt sort de la machine (opt-in,
+        // « à ses risques »).
+        Some(p) => summarize_remote(
+            p,
+            &prompt,
+            cfg.temperature,
+            cfg.max_tokens,
+            progress,
+        ),
+        // LLM local (llama.cpp) — valeur par défaut (100 % local).
+        None => summarize_local(
+            &cfg.model,
+            &prompt,
+            cfg.temperature,
+            cfg.max_tokens,
+            n_gpu_layers,
+            progress,
+        ),
+    }?;
+    // Boucle de répétition du modèle (paraphrase du même résumé, sans EOS) :
+    // on tronque à la 1re occurrence — le 1er paragraphe est le résumé
+    // propre. S'applique aussi à la sortie du provider distant.
+    Ok(truncate_repetition(&text))
+}
+
+/// Résumé **local** (llama.cpp) : le binaire dédié `tldl-llm` charge le GGUF
+/// et produit le Markdown. `model` = id du catalogue (fichier `models/`).
+fn summarize_local(
+    model: &str,
+    prompt: &str,
+    temperature: f32,
+    max_tokens: u32,
+    n_gpu_layers: i32,
+    progress: &mut dyn FnMut(u32, u32),
+) -> Result<String, String> {
+    let model_file = crate::models::model_path(crate::models::ModelKind::Llm, model);
     if !model_file.exists() {
         return Err(format!(
             "modèle LLM introuvable : {} — téléchargez-le ou déposez le \
@@ -286,7 +329,6 @@ pub fn summarize(
             model_file.display()
         ));
     }
-    let prompt = build_prompt(transcription, context);
 
     // Le prompt peut être long : il passe par un fichier, pas par argv.
     let id = SystemTime::now()
@@ -300,8 +342,8 @@ pub fn summarize(
     let mut child = match Command::new(&bin)
         .arg(&model_file)
         .arg(&prompt_file)
-        .arg(cfg.max_tokens.to_string())
-        .arg(format!("{:.3}", cfg.temperature))
+        .arg(max_tokens.to_string())
+        .arg(format!("{:.3}", temperature))
         .arg(n_gpu_layers.to_string())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -402,10 +444,74 @@ pub fn summarize(
     if text.trim().is_empty() {
         return Err("résumé vide produit par le modèle".into());
     }
-    // Boucle de répétition du modèle (paraphrase du même résumé, sans EOS) :
-    // on tronque à la 1re occurrence — le 1er paragraphe est le résumé propre.
-    let text = truncate_repetition(&text);
     Ok(text)
+}
+
+/// F17 : résumé via **provider distant** (OpenAI-compatible).
+///
+/// `POST {base_url}/chat/completions` avec le prompt en message unique
+/// (`role: user`) — la forme commune à Ollama (`/v1`), llama-server, vLLM,
+/// LM Studio et la plupart des API web. Pas de streaming en v1 : la
+/// progression saute de 0 à `max_tokens` (le provider ne débite pas token
+/// par token). Le **même** prompt que le LLM local (`build_prompt`) — le
+/// format « rencontre » / le contexte F15 et les intervenants F9 sont
+/// transmis tels quels.
+fn summarize_remote(
+    provider: &crate::config::LlmProvider,
+    prompt: &str,
+    temperature: f32,
+    max_tokens: u32,
+    progress: &mut dyn FnMut(u32, u32),
+) -> Result<String, String> {
+    progress(0, max_tokens);
+    let base = provider.base_url.trim();
+    if base.is_empty() {
+        return Err("provider LLM : URL de base vide — configurez le mode avancé".into());
+    }
+    let url = format!("{}/chat/completions", base.trim_end_matches('/'));
+    let body = serde_json::json!({
+        "model": provider.model,
+        "messages": [{ "role": "user", "content": prompt }],
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+        "stream": false,
+    });
+    let body_str = serde_json::to_string(&body).expect("corps de requête");
+    let mut req = reqwest::blocking::Client::new()
+        .post(&url)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(body_str);
+    if !provider.api_key.trim().is_empty() {
+        req = req.header("Authorization", format!("Bearer {}", provider.api_key));
+    }
+    let resp = req.send().map_err(|e| format!("provider LLM : {e}"))?;
+    let status = resp.status();
+    let raw = resp
+        .text()
+        .map_err(|e| format!("provider LLM : lecture de la réponse : {e}"))?;
+    if !status.is_success() {
+        let tail: String = raw.chars().take(400).collect();
+        return Err(format!(
+            "provider LLM : HTTP {} — {}",
+            status.as_u16(),
+            tail
+        ));
+    }
+    let v: serde_json::Value =
+        serde_json::from_str(&raw).map_err(|e| format!("provider LLM : réponse illisible ({e})"))?;
+    // `as_str` (pas `to_string`, qui rendrait la forme JSON *avec guillemets*) ;
+    // `content: null` (ex. réponse outil d'un provider) = résumé vide.
+    let content = match v["choices"][0]["message"]["content"].as_str() {
+        Some(c) => c,
+        None => {
+            return Err("provider LLM : réponse sans contenu (content manquant ou nul)".into())
+        }
+    };
+    if content.trim().is_empty() {
+        return Err("provider LLM : résumé vide".into());
+    }
+    progress(max_tokens, max_tokens);
+    Ok(content.to_string())
 }
 
 #[cfg(test)]

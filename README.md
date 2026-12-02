@@ -29,6 +29,8 @@ Configuration
 
 ![tldl](./docs/img/tldl-config-2.png)
 
+![tldl](./docs/img/tldl-config-3.png)
+
 👉 Référence du projet : [docs/](docs/) — architecture, features, modèles.
 
 ## Stack

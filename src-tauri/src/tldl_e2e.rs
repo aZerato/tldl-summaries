@@ -13,6 +13,11 @@
 //!   tldl-e2e [fichier_média] [dossier_ffmpeg]
 //! ou via variables d'environnement :
 //!   TLDL_E2E_INPUT=fichier   TLDL_FFMPEG_DIR=dossier
+//! Mode pipeline : `TLDL_E2E_ASR` (modèle, sinon small), `TLDL_E2E_LLM`
+//! (modèle LLM, sinon qwen25-7b-q4), `TLDL_E2E_LANG` (langue ASR, sinon
+//! auto — l'app lit sa config), `TLDL_E2E_GPU=1` (GPU, résolu par
+//! `gpu::resolve` comme l'app), `TLDL_E2E_DIAR` (vide = off, N = on,
+//! 0 = auto — F9).
 //!
 //! Mode F11 (sans HTTP serveur requis) :
 //!   tldl-e2e download <id> <url>
@@ -38,6 +43,17 @@
 //! LLM) → nouvel enregistrement → `find_by_file` (dossier temporaire, jamais
 //! l'historique réel). `TLDL_E2E_LLM` = modèle (défaut `qwen25-7b-q4`) ;
 //! `TLDL_E2E_GPU=1` → offload GPU (`n_gpu_layers = -1`), sinon CPU.
+//!   tldl-e2e llm-remote
+//! Fais passer la **passe LLM distante** (F17, provider OpenAI-compatible)
+//! sur un serveur HTTP local **in-process** (`127.0.0.1`, port éphémère —
+//! pas de réseau requis) : il répond `POST /v1/chat/completions` par une
+//! réponse OpenAI fixe ; vérifie la forme de la requête (chemin, auth
+//! Bearer, corps JSON : model/temperature/max_tokens/`stream:false` + le
+//! prompt « rencontre » **tels quels** — même `build_prompt` que le LLM
+//! local), que `llm::summarize` (`LlmConfig.provider` = `Some`) renvoie le
+//! contenu du serveur **à l'identique** (pas de guillemets parasites —
+//! régression `as_str`), et que la progression va 0 → `max_tokens`
+//! (pas de streaming en v1).
 //!   tldl-e2e folders
 //! Fais passer `tldl_lib::storage` (dossiers de rangement, F19 :
 //! create/move/list/delete sans perte) sur un dossier temporaire : jamais
@@ -128,6 +144,12 @@ fn main() {
         run_llm_e2e();
         return;
     }
+    // Mode F17 : passe LLM distante (provider OpenAI-compatible, serveur
+    // local in-process — pas de réseau requis).
+    if argv.first().is_some_and(|a| a.as_str() == "llm-remote") {
+        run_llm_remote_e2e();
+        return;
+    }
     // Mode F12 : benchmark — matrice durée × modèle (ASR + LLM).
     if argv.first().is_some_and(|a| a.as_str() == "bench") {
         run_bench_e2e();
@@ -182,10 +204,20 @@ fn main() {
         .unwrap_or_else(|_| String::from("small"))
         .trim()
         .to_string();
+    // Langue ASR : « auto » par défaut — l'app lit sa **config** (ex. « fr ») :
+    // `TLDL_E2E_LANG` permet de reproduire fidèlement l'app (sans ça, les
+    // bornes de segments — et donc la diarisation — peuvent diverger).
+    let lang = env::var("TLDL_E2E_LANG").unwrap_or_default().trim().to_string();
+    let language = if lang.is_empty() { "auto".to_string() } else { lang };
+    // GPU : `TLDL_E2E_GPU=1` → `gpu::resolve(true)` comme l'app (GPU si la
+    // build l'a activé — `TLDL_GPU=cuda` — sinon bascule CPU, F10).
+    let use_gpu = env::var("TLDL_E2E_GPU").unwrap_or_default().trim() == "1";
+    let dev = tldl_lib::gpu::resolve(use_gpu);
 
     println!("E2E : {}", input);
     println!(
-        "      asr={asr_id}  llm={llm}  langue=auto  gpu=false  diar={}",
+        "      asr={asr_id}  llm={llm}  langue={language}  gpu={}  diar={}",
+        if dev.use_gpu { "true" } else { "false" },
         if diarize {
             if diar_speakers == 0 { "auto" } else { &diar }
         } else {
@@ -196,12 +228,14 @@ fn main() {
     let opts = PipelineOptions {
         asr_model: asr_id,
         llm_model: llm,
-        language: "auto".into(),
+        language,
         temperature: 0.3,
-        use_gpu: false,
-        n_gpu_layers: 0,
-        device: "CPU".into(),
-        device_note: None,
+        use_gpu: dev.use_gpu,
+        n_gpu_layers: dev.n_gpu_layers,
+        device: dev.name,
+        device_note: dev.fallback.then(|| {
+            "GPU demandé mais non détecté — exécution sur CPU.".to_string()
+        }),
         context_instructions: String::new(),
         // F14 : pas de section demandée → fichier complet (le pipeline borne
         // à la sonde : 0/0 = « tout »).
@@ -209,6 +243,8 @@ fn main() {
         section_end: 0.0,
         diarize,
         diar_speakers,
+        // F17 : LLM local pour l'E2E (le provider distant est opt-in UI).
+        llm_provider: None,
     };
 
     let mut last_step = String::new();
@@ -734,7 +770,7 @@ fn run_resummarize_e2e() {
 
     let ctx = "Résume en 3 phrases maximum, sans listes.";
     let mut last_step = String::new();
-    let out = pipeline::re_summary(&tr, &llm, 0.3, &ctx, n_gpu_layers, &mut |p| {
+    let out = pipeline::re_summary(&tr, &llm, 0.3, &ctx, n_gpu_layers, None, &mut |p| {
         if p.step != last_step {
             last_step = p.step.clone();
             println!("  [étape] {}", p.step);
@@ -1094,6 +1130,7 @@ fn run_section_e2e(rest: &[String]) {
         section_end,
         diarize: false,
         diar_speakers: 0,
+        llm_provider: None,
     };
 
     let mut last_step = String::new();
@@ -1291,6 +1328,8 @@ fn run_llm_e2e() {
         model: llm_id.clone(),
         temperature: 0.3,
         max_tokens: 1024,
+        // F17 : E2E LLM = local (le provider distant est opt-in UI).
+        provider: None,
     };
 
     let mut last = (0u32, 0u32);
@@ -1339,6 +1378,166 @@ fn run_llm_e2e() {
 
     println!(
         "E2E llm OK : passe réelle « 10 phrases » — EOS naturel à {produced} tokens, sans méta-préambule, {sentences} phrase(s)"
+    );
+}
+
+/// Mode F17 : **LLM distant** (provider OpenAI-compatible) — serveur HTTP
+/// local **in-process** (`127.0.0.1`, port éphémère), pas de réseau requis :
+/// il répond `POST /v1/chat/completions` par une réponse OpenAI fixe ;
+/// vérifie la forme de la requête (chemin, auth Bearer, corps JSON :
+/// model/temperature/max_tokens/`stream:false` + le prompt « rencontre »
+/// **tels quels** — même `build_prompt` que le LLM local), que
+/// `llm::summarize` (`LlmConfig.provider` = `Some`) renvoie le contenu du
+/// serveur **à l'identique** (pas de guillemets parasites — régression
+/// `as_str`), et que la progression va 0 → `max_tokens` (pas de streaming
+/// en v1).
+fn run_llm_remote_e2e() {
+    use tldl_lib::asr::Transcription;
+    use tldl_lib::config::LlmProvider;
+    use tldl_lib::llm::{self, LlmConfig};
+    use std::io::{BufRead, BufReader, Read, Write};
+
+    const EXPECTED: &str = "## Synthèse\n\nRésumé de test E2E.";
+
+    let tr = Transcription {
+        text: "Bonjour. On a discuté du planning et de la suite.".into(),
+        segments: Vec::new(),
+        language: "fr".into(),
+    };
+    // Le provider voit le **même** prompt que le LLM local (`build_prompt`) —
+    // le serveur vérifie le texte intégral.
+    let prompt = llm::build_prompt(&tr, "");
+
+    let listener = match std::net::TcpListener::bind("127.0.0.1:0") {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("ÉCHEC E2E llm-remote : écoute locale ({e})");
+            std::process::exit(1);
+        }
+    };
+    let port = listener.local_addr().unwrap().port();
+    let base = format!("http://127.0.0.1:{port}/v1");
+
+    let server = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("E2E llm-remote : accept()");
+        let mut reader = BufReader::new(stream);
+        // Ligne de requête (méthode + chemin).
+        let mut request_line = String::new();
+        let _ = reader.read_line(&mut request_line);
+        // En-têtes (jusqu'à la ligne vide) : Content-Length + Bearer.
+        let mut content_length = 0u64;
+        let mut auth_ok = false;
+        loop {
+            let mut line = String::new();
+            let _ = reader.read_line(&mut line);
+            let t = line.trim_end();
+            if t.is_empty() {
+                break;
+            }
+            if let Some(v) = t.strip_prefix("Content-Length:") {
+                content_length = v.trim().parse().unwrap_or(0);
+            }
+            if t.starts_with("Authorization:") {
+                auth_ok = t == "Authorization: Bearer test-e2e-key";
+            }
+        }
+        // Corps (JSON).
+        let mut body = vec![0u8; content_length as usize];
+        let _ = reader.read_exact(&mut body);
+        let raw = String::from_utf8_lossy(&body);
+        let path_ok = request_line.trim().starts_with("POST /v1/chat/completions");
+        let body_ok = match serde_json::from_str::<serde_json::Value>(&raw) {
+            Ok(v) => {
+                v["messages"][0]["role"].as_str() == Some("user")
+                    && v["model"].as_str() == Some("e2e-model")
+                    && v["temperature"]
+                        .as_f64()
+                        .is_some_and(|t| (t - 0.3).abs() < 1e-6)
+                    && v["max_tokens"].as_u64() == Some(100)
+                    && v["stream"].as_bool() == Some(false)
+                    && v["messages"][0]["content"].as_str() == Some(prompt.as_str())
+            }
+            Err(_) => false,
+        };
+        // Réponse OpenAI fixe.
+        let resp_value = serde_json::json!({
+            "id": "chatcmpl-e2e",
+            "object": "chat.completion",
+            "created": 0,
+            "model": "e2e-model",
+            "choices": [{
+                "index": 0,
+                "message": { "role": "assistant", "content": EXPECTED },
+                "finish_reason": "stop",
+            }],
+            "usage": { "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0 },
+        });
+        let resp_body = serde_json::to_string(&resp_value).unwrap();
+        let mut stream = reader.into_inner();
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            resp_body.len(),
+            resp_body
+        );
+        let sent = stream.write_all(resp.as_bytes()).is_ok();
+        (path_ok, auth_ok, body_ok, sent)
+    });
+
+    // Côté client : le branchement distant de `summarize` (`provider` =
+    // `Some`) — le binaire `tldl-llm` n'est **pas** cherché ni lancé.
+    let cfg = LlmConfig {
+        model: "e2e-model".into(),
+        temperature: 0.3,
+        max_tokens: 100,
+        provider: Some(LlmProvider {
+            base_url: base,
+            model: "e2e-model".into(),
+            api_key: "test-e2e-key".into(),
+        }),
+    };
+    let mut last = (0u32, 0u32);
+    let summary =
+        match llm::summarize(&tr, &cfg, "", 0, &mut |n, max| last = (n, max)) {
+            Ok(md) => md,
+            Err(e) => {
+                eprintln!("ÉCHEC E2E llm-remote : {e}");
+                std::process::exit(1);
+            }
+        };
+    let (path_ok, auth_ok, body_ok, sent) = match server.join() {
+        Ok(r) => r,
+        Err(_) => {
+            eprintln!("ÉCHEC E2E llm-remote : panique du serveur de test");
+            std::process::exit(1);
+        }
+    };
+    if !path_ok {
+        eprintln!("ÉCHEC E2E llm-remote : URL attendue POST /v1/chat/completions");
+        std::process::exit(1);
+    }
+    if !auth_ok {
+        eprintln!("ÉCHEC E2E llm-remote : en-tête Bearer attendue");
+        std::process::exit(1);
+    }
+    if !body_ok {
+        eprintln!("ÉCHEC E2E llm-remote : corps de requête non conforme (model / T / max_tokens / stream / prompt)");
+        std::process::exit(1);
+    }
+    if !sent {
+        eprintln!("ÉCHEC E2E llm-remote : échec d'écriture de la réponse");
+        std::process::exit(1);
+    }
+    if summary != EXPECTED {
+        eprintln!("ÉCHEC E2E llm-remote : contenu déformé (guillemets parasites ?) : {summary:?}");
+        std::process::exit(1);
+    }
+    // Pas de streaming en v1 : la progression saute 0 → max_tokens.
+    if last != (100, 100) {
+        eprintln!("ÉCHEC E2E llm-remote : progression attendue 100/100, obtenu {last:?}");
+        std::process::exit(1);
+    }
+    println!(
+        "E2E llm-remote OK : provider distant — requête conforme (chemin / Bearer / corps), contenu reçu à l'identique"
     );
 }
 
@@ -1495,6 +1694,7 @@ fn run_bench_e2e() {
             section_end: 0.0,
             diarize: false,
             diar_speakers: 0,
+            llm_provider: None,
         };
         let res = pipeline::run(&wav.to_string_lossy(), &opts, &mut |p| {
             if p.step == "asr" {
@@ -1532,6 +1732,8 @@ fn run_bench_e2e() {
             0.3,
             "",
             n_gpu_layers,
+            // F17 : LLM local pour l'E2E bench.
+            None,
             &mut |p| {
                 if p.step == "llm" && p.position > 0.0 {
                     if t_first_tok.is_none() {

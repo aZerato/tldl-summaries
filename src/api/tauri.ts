@@ -59,6 +59,18 @@ export const cancelModelDownload = (id: string) =>
 
 export const deleteModel = (id: string) => invoke<null>("delete_model", { id });
 
+/** F18 : télécharger un modèle **hors catalogue** via une URL (mode
+ *  avancé). Le fichier est posé dans `models/` et le modèle est enregistré
+ *  pour apparaître au sélecteur et être sélectionnable. `kind` =
+ *  "asr" | "llm" | "diar". */
+export const downloadCustomModel = (
+  kind: string,
+  id: string,
+  name: string,
+  sizeMb: number,
+  url: string,
+) => invoke<null>("download_custom_model", { kind, id, name, sizeMb, url });
+
 export const listHistory = (limit = 50) =>
   invoke<HistoryRecord[]>("list_history", { limit });
 
@@ -175,3 +187,9 @@ export const deleteContext = (id: number) =>
 
 export const setContextFavorite = (id: number, favorite: boolean) =>
   invoke<null>("set_context_favorite", { id, favorite });
+
+/** F8 : écrit un export à un chemin choisi (dialog d'enregistrement natif)
+ *  — le contenu (txt / md / srt / json) est construit côté frontend, qui
+ *  détient les données du résultat affiché. */
+export const saveExport = (path: string, content: string) =>
+  invoke<null>("save_export", { path, content });

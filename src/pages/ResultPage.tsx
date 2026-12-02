@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
+import { getVersion } from "@tauri-apps/api/app";
 import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import ConfirmDialog from "../components/ConfirmDialog";
 import Progress from "../components/Progress";
 import SegmentList from "../components/SegmentList";
@@ -13,8 +15,16 @@ import {
   listFolders,
   moveRecord,
   reSummarize,
+  saveExport,
   toOutput,
 } from "../api/tauri";
+import {
+  packageJson,
+  summaryTxt,
+  transcriptionMd,
+  transcriptionSrt,
+  transcriptionTxt,
+} from "../export";
 import type {
   Folder,
   HistoryRecord,
@@ -59,6 +69,15 @@ export default function ResultPage({
     result.summaryMarkdown ? "resume" : "transcription"
   );
   const [copied, setCopied] = useState(false);
+
+  // F8 : export — le format est choisi par onglet (transcription /
+  // résumé) ; destination = dialog d'enregistrement natif, écriture =
+  // commande `save_export`. La version de l'app traçabilise le package
+  // JSON complet.
+  const [exportFormat, setExportFormat] = useState("");
+  const [exported, setExported] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const [appVersion, setAppVersion] = useState("");
 
   // F13 : lecteur du média source (protocole asset Tauri), synchronisé
   // aux segments — clic sur un segment = saut + reprise à ce segment.
@@ -141,6 +160,28 @@ export default function ResultPage({
     };
   }, []);
 
+  // F8 : version de l'app — traçabilité du package JSON complet.
+  useEffect(() => {
+    if (!isTauri) return;
+    let cancelled = false;
+    getVersion()
+      .then((v) => {
+        if (!cancelled) setAppVersion(v);
+      })
+      .catch(() => {
+        if (!cancelled) setAppVersion("");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // F8 : les options d'export dépendent de l'onglet — à un basculement,
+  // la valeur choisie n'existe plus : remise à zéro.
+  useEffect(() => {
+    setExportFormat("");
+  }, [tab]);
+
   // F15/F16 : la commande `re_summarize` émet `pipeline-progress`
   // (étapes `llm` → `done`) — même contrat que le pipeline complet de
   // l'import ; on l'affiche ici sous la barre de re-résumé.
@@ -183,6 +224,114 @@ export default function ResultPage({
     } catch {
       // presse-papiers indisponible
     }
+  }
+
+  // F8 : export — le contenu est construit ici (les données sont déjà
+  // dans le résultat affiché), écrit à la destination choisie au dialog
+  // d'enregistrement natif par la commande `save_export`.
+  const sourceStem =
+    (result.file.split(/[\\/]/).pop() ?? "export").replace(/\.[a-z0-9]+$/i, "") ||
+    "export";
+
+  function exportContent(fmt: string): string | null {
+    const tr = result.transcription;
+    switch (fmt) {
+      case "tr-txt":
+        return transcriptionTxt(tr.text);
+      case "tr-md":
+        return transcriptionMd(tr.segments, tr.text);
+      case "tr-srt":
+        // Ligne sans segments (pré-migration) : indisponible, pas de
+        // repli silencieux — le txt/md/json restent disponibles.
+        return tr.segments.length > 0 ? transcriptionSrt(tr.segments) : null;
+      case "su-md":
+        return result.summaryMarkdown;
+      case "su-txt":
+        return summaryTxt(result.summaryMarkdown);
+      case "pkg":
+        return packageJson({
+          file: result.file,
+          durationSecs: result.durationSecs,
+          sectionStart: result.sectionStart,
+          sectionEnd: result.sectionEnd,
+          transcription: tr,
+          summary: result.summaryMarkdown,
+          summaryError: result.summaryError,
+          context: resultMeta?.contextName ?? "",
+          asrModel: result.asrModel,
+          llmModel: result.llmModel,
+          device: result.device,
+          deviceNote: result.deviceNote,
+          diarError: result.diarError,
+          appVersion,
+          created: resultMeta?.created ?? null,
+        });
+      default:
+        return null;
+    }
+  }
+
+  const exportOptions: { value: string; label: string; disabled?: boolean }[] =
+    tab === "transcription"
+      ? [
+          { value: "tr-txt", label: "Transcription .txt" },
+          { value: "tr-md", label: "Transcription .md" },
+          {
+            value: "tr-srt",
+            label: `Transcription .srt${
+              segments.length === 0 ? " (indisponible)" : ""
+            }`,
+            disabled: segments.length === 0,
+          },
+        ]
+      : [
+          { value: "su-md", label: "Résumé .md" },
+          { value: "su-txt", label: "Résumé .txt" },
+        ];
+  exportOptions.push({ value: "pkg", label: "Package complet .json" });
+
+  const EXPORT_EXT: Record<string, string> = {
+    "tr-txt": ".txt",
+    "tr-md": ".md",
+    "tr-srt": ".srt",
+    "su-md": ".md",
+    "su-txt": ".txt",
+    pkg: ".tldl.json",
+  };
+
+  async function doExport(fmt: string) {
+    setExportError(null);
+    const content = exportContent(fmt);
+    if (content === null) {
+      setExportError(
+        "Export SRT indisponible — cet enregistrement ne porte pas de segments (ligne antérieure à la migration).",
+      );
+      setExportFormat("");
+      return;
+    }
+    const ext = EXPORT_EXT[fmt] ?? ".txt";
+    // Destination proposée : même dossier que le fichier source, tige du
+    // nom + l'extension du format choisi.
+    const sep = result.file.includes("\\") ? "\\" : "/";
+    const dir = result.file
+      .split(/[\\/]/)
+      .slice(0, -1)
+      .join(sep);
+    const p = await saveDialog({
+      defaultPath: dir
+        ? `${dir}${sep}${sourceStem}${ext}`
+        : `${sourceStem}${ext}`,
+      filters: [{ name: "Export", extensions: [ext.slice(1)] }],
+    });
+    if (typeof p !== "string") return; // dialog annulé
+    try {
+      await saveExport(p, content);
+      setExported(true);
+      setTimeout(() => setExported(false), 1500);
+    } catch (e) {
+      setExportError(String(e));
+    }
+    setExportFormat("");
   }
 
   // F15/F16 : re-résumé — seule l'étape LLM est relancée (contexte choisi),
@@ -276,10 +425,34 @@ export default function ResultPage({
             Transcription
           </button>
         </div>
-        <button className="btn" onClick={copy}>
-          {copied ? "Copié ✓" : "Copier"}
-        </button>
+        {/* F8 : export — sélecteur par onglet + package JSON complet ;
+            le dialog d'enregistrement natif porte la destination. */}
+        <div className="row" style={{ marginTop: 0 }}>
+          <button className="btn" onClick={copy}>
+            {copied ? "Copié ✓" : "Copier"}
+          </button>
+          <label className="field" style={{ margin: 0 }}>
+            Exporter
+            <select
+              className="export-pick"
+              value={exportFormat}
+              disabled={!isTauri}
+              onChange={(e) => doExport(e.target.value)}
+            >
+              <option value="" disabled>
+                Exporter…
+              </option>
+              {exportOptions.map((o) => (
+                <option key={o.value} value={o.value} disabled={o.disabled}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          {exported && <span className="muted">Enregistré ✓</span>}
+        </div>
       </div>
+      {exportError && <div className="error">{exportError}</div>}
 
       {/* F13 : média source. Le fichier intermédiaire WAV a été effacé en
           fin de pipeline — on lit le fichier d'origine, pas la conversion. */}

@@ -657,6 +657,12 @@ textarea::placeholder {
   margin-top: 16px;
 }
 
+/* Espace sous le formulaire : la liste des contextes (ou le message
+   « Aucun contexte… ») ne doit pas coller au bord du formulaire. */
+.context-form + * {
+  margin-top: 16px;
+}
+
 textarea {
   background: var(--bg);
   color: var(--text);
@@ -828,6 +834,12 @@ audio {
 .folder-pick {
   max-width: 170px;
   flex-shrink: 0;
+}
+
+/* F8 : sélecteur d'export (page Résultat) — largeur bornée pour que
+   l'en-tête garde le bouton « Copier » + le libellé. */
+.export-pick {
+  max-width: 230px;
 }
 
 /* F19 : drag & drop par POINTUEUR (pression + déplacement + relâche) —
