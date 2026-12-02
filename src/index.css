@@ -837,9 +837,14 @@ audio {
 }
 
 /* F8 : sélecteur d'export (page Résultat) — largeur bornée pour que
-   l'en-tête garde le bouton « Copier » + le libellé. */
+   l'en-tête garde le bouton « Copier » ; hauteur calée sur le bouton
+   (`.btn`) pour l'alignement dans la `.row`. Le placeholder « Exporter… »
+   se suffit (le libellé au-dessus cassait l'alignement). */
 .export-pick {
   max-width: 230px;
+  font-size: 14px;
+  padding: 8px 12px;
+  border-radius: 8px;
 }
 
 /* F19 : drag & drop par POINTUEUR (pression + déplacement + relâche) —

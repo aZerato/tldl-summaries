@@ -54,7 +54,7 @@ tldl-summaries/
 │     ├─ pipeline.rs         # orchestration : probe → WAV → ASR → LLM
 │     ├─ media.rs            # ffprobe + conversion WAV
 │     ├─ asr/                # whisper.cpp (bindings)
-│     ├─ llm/                # spawn de tldl-llm + prompt
+│     ├─ llm/                # spawn de tldl-llm + prompt (+ provider distant F17)
 │     ├─ config.rs           # config (profil, modèles, langue, T)
 │     ├─ models.rs           # catalogue, téléchargement, statuts
 │     └─ storage.rs          # SQLite : historique, contextes, dossiers
@@ -89,7 +89,8 @@ Transcription                ← whisper.cpp (GGUF) ; langue auto/forcée
    │       « Intervenante N » par segment (un embedding par segment)
    ▼
 Résumé structuré             ← tldl-llm (llama.cpp) : prompt « rencontre »
-   │                            ou contexte F15 (remplace le format par défaut)
+   │                            ou provider distant (F17, opt-in, OpenAI-compatible)
+    │                            contexte F15 (remplace le format par défaut)
    │                            transcription avec intervenants (F9)
    ▼
 UI : double-vue (Transcription | Résumé) + historique (SQLite)
@@ -159,6 +160,15 @@ jamais concurrents (§5).
   transcription longue (≈ 3-4k tokens,
   `GGML_ASSERT(n_tokens_all <= n_batch)`). Validé dans l'app : résumé
   CPU d'un fichier de 15 min.
+- **F17 : provider distant (opt-in)** : si `Config.llm_provider` est
+  actif, `llm::summarize` n'appelle **pas** le binaire —
+  `summarize_remote` poste sur `{base_url}/chat/completions` (reqwest
+  blocking, OpenAI-compatible : Ollama `/v1`, llama-server, vLLM,
+  LM Studio) avec le **même prompt** (`build_prompt`) ; `content` lu
+  via `as_str` (pas de guillemets parasites). Pas de streaming en v1
+  (progression 0 → `max_tokens`). Le binaire `tldl-llm` n'est pas
+  cherché ni lancé ; une erreur (réseau, HTTP, réponse vide) passe en
+  bannière comme le LLM absent (F4).
 ### 5.3 Diarisation (F9) — ONNX Runtime dans l'app
 
 La séparation des intervenants tourne **dans l'app** (pas de binaire
@@ -226,7 +236,9 @@ téléchargements opt-in, estimation RAM/VRAM, profils
   (F13) lit donc le fichier source via le **asset protocol** Tauri
   (`asset://`).
 - Le WAV intermédiaire est systématiquement effacé.
-- **Seule exception réseau** : téléchargement des modèles (opt-in).
+- **Exceptions réseau** (toutes opt-in) : téléchargement des modèles
+  (F11) — et le provider LLM distant (F17) **quand activé** : c'est le
+  seul cas où le prompt + le résumé sortent de la machine.
 
 ## 8. Décisions (ADR)
 
@@ -240,6 +252,7 @@ téléchargements opt-in, estimation RAM/VRAM, profils
 | ADR-006 | Historique : **SQLite** local (rusqlite `bundled`) | ✅ décidé |
 | ADR-007 | Zéro télémétrie, zéro cloud | ✅ décidé (C1) |
 | ADR-008 | Diarisation (F9) : **ONNX Runtime chargé au runtime** (`load-dynamic`, dlopen du prébuild embarqué) + clustering en Rust (alt. pyannote — Python ; 3D-Speaker — ONNX, écarté au bench F12) | ✅ décidé |
+| ADR-009 | LLM distant (F17) : **API OpenAI-compatible** (alt. binaire dédié par provider) — opt-in « à ses risques », le 100 % local reste la valeur par défaut ; seul le résumé sort de la machine | ✅ décidé |
 
 ## 9. Alternatives écartées (pour mémoire)
 
@@ -340,6 +353,7 @@ tldl-e2e devices                             # F10 : devices ggml + gpu::resolve
 tldl-e2e section [fichier_média]             # F14 : coupe [20 %, 80 %]
 TLDL_E2E_ASR=<id>                           # modèle ASR du mode section (sinon small)
 tldl-e2e llm                                 # carry LLM : passe réelle « 10 phrases »
+tldl-e2e llm-remote                          # F17 : passe LLM distante (serveur local)
 tldl-e2e resummarize                         # F16 : re-résumé (LLM seul)
 tldl-e2e folders                             # F19 : storage dossiers
 tldl-e2e contexts                            # F15 : storage contextes
@@ -373,6 +387,14 @@ Modes :
   `max_tokens`), **sans méta-préambule** (« voici le résumé… »), **au
   plus 10 phrases** (heuristique sur la ponctuation terminale). Modèle
   absent → ignorée (exit 0), comme les autres modes.
+- **llm-remote** : passe **F17** — serveur HTTP local **in-process**
+  (`127.0.0.1`, port éphémère, pas de réseau requis) répondant
+  `POST /v1/chat/completions` ; vérifie la forme de la requête
+  (chemin, auth Bearer, corps : model / temperature / `max_tokens` /
+  `stream:false` + le prompt `build_prompt` **tels quels**), le contenu
+  reçu **à l'identique** (pas de guillemets parasites — régression
+  `as_str`) et la progression 0 → `max_tokens` (pas de streaming en
+  v1).
 - **resummarize / folders / contexts** : moteurs `re_summary` / dossiers
   / contextes sur des données factices.
 

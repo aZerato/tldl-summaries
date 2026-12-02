@@ -43,8 +43,10 @@ _Dernière mise à jour : 01/12/2026_
   lent), **F9** (diarisation — **gardée, off par défaut** : bench F12,
   les 3 modèles échouent sur les 2 voix du dialogue boulangerie —
   limite modèle/données, models.md §7), **F8** (export)
-- **À faire** : F12 — autres modèles ASR (F11 opt-in), F17/F18 (mode
-  avancé)
+- **En code (à valider dans l'app)** : **F17** (LLM distant — provider
+  OpenAI-compatible, opt-in « à ses risques ») + **F18** (modèle hors
+  catalogue via URL) — « Mode avancé » de la page Configuration
+- **À faire** : F12 — autres modèles ASR (F11 opt-in)
 - **Choix arrêtés** : Tauri 2 + Rust · whisper.cpp · **llama.cpp intégré**
   (processus unique, 100 % portable) · FFmpeg embarqué · cible machine
   « Équilibrée » 16 Go
@@ -54,7 +56,7 @@ _Dernière mise à jour : 01/12/2026_
   modèles (opt-in)
 - **UI** : refonte visuelle du 19/11/2026 — fond sombre quasi inchangé,
   accent orange unique (`src/index.css`)
-- **Prochaine étape** : F17/F18 (mode avancé) ; build macOS Apple
-  Silicon (C2) **en pause** — le code est prêt, la build doit se faire
-  sur un Mac (pas de Mac dispo pour l'instant) ; optionnel : autres
-  modèles ASR (F11) pour compléter models.md
+- **Prochaine étape** : validation dans l'app de F17/F18 (mode avancé)
+  ; build macOS Apple Silicon (C2) **en pause** — le code est prêt, la
+  build doit se faire sur un Mac (pas de Mac dispo pour l'instant) ;
+  optionnel : autres modèles ASR (F11) pour compléter models.md

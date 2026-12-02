@@ -1424,7 +1424,9 @@ fn run_llm_remote_e2e() {
         // Ligne de requête (méthode + chemin).
         let mut request_line = String::new();
         let _ = reader.read_line(&mut request_line);
-        // En-têtes (jusqu'à la ligne vide) : Content-Length + Bearer.
+        // En-têtes (jusqu'à la ligne vide) : Content-Length + Bearer —
+        // les noms d'en-têtes HTTP sont insensibles à la casse (reqwest
+        // en envoie des minuscules).
         let mut content_length = 0u64;
         let mut auth_ok = false;
         loop {
@@ -1434,11 +1436,12 @@ fn run_llm_remote_e2e() {
             if t.is_empty() {
                 break;
             }
-            if let Some(v) = t.strip_prefix("Content-Length:") {
+            let lower = t.to_ascii_lowercase();
+            if let Some(v) = lower.strip_prefix("content-length:") {
                 content_length = v.trim().parse().unwrap_or(0);
             }
-            if t.starts_with("Authorization:") {
-                auth_ok = t == "Authorization: Bearer test-e2e-key";
+            if let Some(v) = lower.strip_prefix("authorization:") {
+                auth_ok = v.trim() == "bearer test-e2e-key";
             }
         }
         // Corps (JSON).

@@ -89,6 +89,11 @@ Règles du catalogue :
 - Moteur validé E2E (`tldl-e2e download <id> <url>` — HTTP local + HTTPS réel)
   et **téléchargement HF réel confirmé dans l'app** (Gemma 3 4B, 2 489 757 856
   o, taille conforme au repo).
+- **Hors catalogue (F18)** : le « Mode avancé » (page Configuration)
+  accepte une **URL quelconque** (type ASR / LLM / intervenant) — le
+  fichier passe par le **même moteur** (`.part` + renommage atomique,
+  annulation) puis le modèle est **enregistré** (`Config.custom_models`)
+  : il apparaît au sélecteur et est sélectionnable comme les autres.
 
 ## 6. Mesures — bench F12 (21/11/2026)
 

@@ -431,24 +431,22 @@ export default function ResultPage({
           <button className="btn" onClick={copy}>
             {copied ? "Copié ✓" : "Copier"}
           </button>
-          <label className="field" style={{ margin: 0 }}>
-            Exporter
-            <select
-              className="export-pick"
-              value={exportFormat}
-              disabled={!isTauri}
-              onChange={(e) => doExport(e.target.value)}
-            >
-              <option value="" disabled>
-                Exporter…
+          <select
+            className="export-pick"
+            aria-label="Exporter"
+            value={exportFormat}
+            disabled={!isTauri}
+            onChange={(e) => doExport(e.target.value)}
+          >
+            <option value="" disabled>
+              Exporter…
+            </option>
+            {exportOptions.map((o) => (
+              <option key={o.value} value={o.value} disabled={o.disabled}>
+                {o.label}
               </option>
-              {exportOptions.map((o) => (
-                <option key={o.value} value={o.value} disabled={o.disabled}>
-                  {o.label}
-                </option>
-              ))}
-            </select>
-          </label>
+            ))}
+          </select>
           {exported && <span className="muted">Enregistré ✓</span>}
         </div>
       </div>

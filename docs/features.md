@@ -437,14 +437,60 @@ résumés selon les contextes).
   relecture `transcription_json` + E2E `tldl-e2e resummarize` — LLM
   réel, GPU) ; validé dans l'app (confirmé par l'utilisateur).
 
-### F17 — Mode avancé : connecter des modèles via URL/IP 📋
+### F17 — Mode avancé : connecter des modèles via URL/IP ⏳
 
-Pointer un provider IA local ou web (à ses risques).
+**Scope arrêté** : l'étape **résumé** pointe un **provider LLM distant
+(OpenAI-compatible)** au lieu du binaire `tldl-llm` local (llama.cpp) —
+ex. serveur local Ollama / llama-server (`http://localhost:11434/v1`),
+vLLM, LM Studio ou une API web. L'ASR reste local (whisper.cpp).
 
-### F18 — Télécharger un modèle hors catalogue via une URL 📋
+- **Opt-in « à ses risques »** : `Config.llm_provider`
+  (`Option<LlmProvider>` — `base_url`, `model`, `api_key` facultatif) —
+  `None` = LLM local par défaut : le 100 % local reste la valeur par
+  défaut. C'est le **seul cas** où l'app sort de la machine : le prompt
+  **et** le résumé transitent sur le réseau (avertissement affiché dans
+  l'UI).
+- **Branchement** : `llm::summarize` — si `LlmConfig.provider` =
+  `Some`, `summarize_remote` poste sur `{base_url}/chat/completions`
+  (reqwest blocking, `role: user`, `stream: false`) au lieu de spawner
+  `tldl-llm` (le binaire n'est **pas** cherché ni lancé) ; **même
+  prompt** que le LLM local (`build_prompt` — format « rencontre »,
+  contexte F15, intervenants F9). Pas de streaming en v1 : la
+  progression saute 0 → `max_tokens`.
+- **Dégradation gracie** : même pattern que le LLM absent (F4) — une
+  erreur (réseau, HTTP, réponse vide) passe en bannière
+  (`summary_error`), la transcription reste utilisable.
+- **Traçabilité** : le modèle rapporté (`PipelineOutput.llm_model`)
+  est celui du provider si actif, sinon l'id local.
+- **UI (« Mode avancé »)** : case « Résumer via un provider LLM
+  distant » + champs Base URL / Modèle (côté provider) / Clé API
+  (facultatif) + avertissement réseau.
+- **Statut** : code en place (branchement + E2E `tldl-e2e llm-remote` —
+  serveur local in-process, requête conforme, contenu reçu à
+  l'identique) ; à valider dans l'app (case « Mode avancé »).
 
-Dans le mode avancé : l'utilisateur fournit l'URL d'un modèle autre
-que ceux conseillés.
+### F18 — Télécharger un modèle hors catalogue via une URL ⏳
+
+Dans le mode avancé : l'utilisateur fournit l'URL d'un modèle **autre
+que ceux conseillés** — il est enregistré et sélectionnable.
+
+- **Commande** `download_custom_model(kind, id, name, size_mb, url)` :
+  le fichier est posé dans `models/` (même contrat que F11 — `.part` +
+  renommage atomique, annulation gérée) puis **enregistré** dans
+  `Config.custom_models` (`id`, `kind`, `name`, `size_mb`).
+- **Sélecteur** : `list_models` merge le catalogue statique +
+  `custom_models` — le modèle apparaît au sélecteur et est
+  sélectionnable comme n'importe quel autre (ASR / LLM /
+  intervenants) ; disponibilité = existence du fichier.
+- **Garde-fous** : identifiant vide / nom vide / id déjà au catalogue /
+  id déjà enregistré refusés ; une annulation n'enregistre rien
+  (enregistrement seulement si le fichier est là).
+- **UI (« Mode avancé »)** : type (LLM GGUF / ASR .bin / Intervenant
+  ONNX) + identifiant + nom + taille (Mo, affichée) + URL ; annulation
+  pendant le téléchargement (même événement `model-download-progress`
+  que F11).
+- **Statut** : code en place (commande + UI + merge `list_models`) ; à
+  valider dans l'app (téléchargement réel d'un modèle hors catalogue).
 
 ### F19 — Ranger les résultats dans des dossiers ✅
 
