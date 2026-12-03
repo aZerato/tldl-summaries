@@ -135,10 +135,43 @@ plein texte, réouverture d'un résultat, suppression d'une entrée.
   `tldl-e2e history` (va-et-retour factice dans un dossier temporaire,
   jamais l'historique réel).
 
-### F8 — Export 📋
+### F8 — Export ✅
 
 Transcription : txt / md / srt (horodatée). Résumé : md / txt.
 Package JSON complet (traçabilité : modèles, versions, date).
+
+- **Accès** : page Résultat — sélecteur « Exporter » à côté de « Copier »
+  (options par onglet — transcription / résumé — + « Package complet
+  .json » dans les deux). Destination = dialog d'enregistrement natif
+  (`save` de `tauri-plugin-dialog`) ; écriture = commande `save_export`
+  (Rust — `std::fs::write`) : le **contenu est construit côté
+  frontend**, qui détient les données du résultat affiché
+  (`src/export.ts` — fonctions pures). Nom proposé : tige du fichier
+  source + extension, même dossier que le source
+  (`<tige>.txt` / `.md` / `.srt` / `.tldl.json`).
+- **Contenus** :
+  - **Transcription .txt** — texte intégral (même contenu que « Copier »).
+  - **Transcription .md** — une ligne par segment :
+    `**Intervenante 1** · 0:04 — texte` (intervenante si diarisation,
+    horloge `m:ss`) ; sans segments (ligne pré-migration) → texte
+    intégral.
+  - **Transcription .srt** — cues standards (index,
+    `HH:MM:SS,mmm --> HH:MM:SS,mmm`, texte) — CRLF entre cues ;
+    l'intervenante (si diarisation) figure dans la réplique
+    (« Intervenante 1: … ») ; **indisponible** (message explicite)
+    sans segments — txt / md / json restent disponibles.
+  - **Résumé .md** — le Markdown du résumé tel quel.
+  - **Résumé .txt** — même contenu, marqueurs Markdown retirés
+    (titres, gras, italique, barré).
+  - **Package complet .json** (`.tldl.json`) — l'enregistrement
+    complet : fichier, durée, section, transcription (texte +
+    segments + intervenantes — même forme que `transcription_json`),
+    résumé, contexte, **modèles (ASR + LLM)**, device, **version de
+    l'app**, date de l'enregistrement (`created`) + date d'export
+    (`exportedAt`) — et, le cas échéant, `diarError`, `deviceNote`,
+    `summaryError`.
+- **Limites** : aperçu navigateur (pas de Tauri) → sélecteur désactivé ;
+  dialog annulé → rien n'est écrit.
 
 ### F9 — Séparation des intervenants (diarisation) ✅
 
@@ -154,13 +187,16 @@ attribuées.
   d'embeddings d'intervenants (ONNX, **F11 opt-in**) + **clustering en
   Rust** (k-moyennes cosinus ; détection auto par le **creux +
   effondrement** de la courbe de fusion — `cargo test` :
-  `diar::tests`, golden JFK 1-voix). Écartés :
-  pyannote / 3D-Speaker — runtime Python + PyTorch (même raison que
-  faster-whisper, architecture.md §9).
+  `diar::tests`, golden JFK 1-voix). Écartés : pyannote — runtime
+  Python + PyTorch (même raison que faster-whisper, architecture.md §9)
+  ; **3D-Speaker** — l'export ONNX est viable (axes dynamiques, contrat
+  `feats`/`embs` identique, drop-in) mais **écarté au bench F12** (ne
+  sépare pas non plus boulangerie — cf. models.md §7).
 - **Modèle** : **Wespeaker ECAPA-TDNN 512** arrêté au bench F12 (export
-  ONNX `voxceleb_ECAPA512.onnx`, embedding 192-d, 24 Mo) — **CAM++
-  écarté** (embeddings de voix réelle quasi orthogonaux — cos 0,198
-  sur JFK ; cf. models.md §7).
+  ONNX `voxceleb_ECAPA512.onnx`, embedding 192-d, 24 Mo) — **CAM++ et
+  3D-Speaker écartés** (CAM++ : embeddings de voix réelle quasi
+  orthogonaux — cos 0,198 sur JFK ; 3D-Speaker : ne sépare pas non plus
+  boulangerie — cf. models.md §7).
 - **Pipeline** : après la transcription, **avant** le décalage de section
   (la WAV porte la section : bornes 0-based), sur la même WAV 16 kHz —
   frontend fbank Wespeaker bit-exact (`diar/fbank.rs`) → **un embedding
@@ -191,11 +227,30 @@ attribuées.
   pas de GPU en v1 (optionnel plus tard : provider CUDA d'ONNX
   Runtime).
 - **Critères (arrêté au bench F12)** : étiquetage correct sur un audio
-  **2 intervenants** — boulangerie auto/N=2 → **2** (E2E), JFK 1-voix
-  auto → **1** (pas de scission — golden `diar::tests`), coût mesuré
-  (7 ms/segment), creux + effondrement arrêtés (`MIN_GAP` = 0,05,
-  `COLLAPSE_RATIO` = 0,55 — models.md §7), N forcé = **exactement N**,
-  modèle absent → dégradation gracie.
+  **2 intervenants** — boulangerie auto/N=2 → **2** (E2E **CPU** ;
+  l'E2E `TLDL_E2E_GPU=1` reproduit l'app — auto → **6**, cf.
+  ci-dessous), JFK 1-voix auto → **1** (pas de scission — golden
+  `diar::tests`), coût mesuré (7 ms/segment), creux + effondrement
+  arrêtés (`MIN_GAP` = 0,05, `COLLAPSE_RATIO` = 0,55 — models.md §7),
+  N forcé = **exactement N**, modèle absent → dégradation gracie.
+- **Parité E2E / app (diagnostic « 6 intervenants »)** : l'ASR **GPU**
+  (config `useGpu: true` de l'app) décale les bornes de segments de
+  ~0,3 s par rapport au CPU (boulangerie : 0/4/6/8/16/… contre
+  0/4,3/6,3/8,3/16,3/…) — les embeddings par segment en changent et le
+  creux de la courbe de fusion glisse de **k=2 (CPU) à k=6 (GPU)** :
+  l'app en **auto** renvoie 6 (mesuré — reproductible bit à bit par
+  `tldl-e2e` `TLDL_E2E_GPU=1 TLDL_E2E_LANG=fr`, même partition
+  [1,5,1,5,1,1] que l'historique app). Le « 6 » n'est ni un bug d'UI
+  (les badges suivent les étiquettes du pipeline) ni un binaire obsolète
+  : c'est la sortie auto de l'app sous GPU, où les deux voix du
+  dialogue ne se séparent pas (models.md §7 — aucun clustering ne le
+  peut). **N forcé = exactement N** dans les deux cas (N=2 →
+  [2,12] GPU, [1,13] CPU).
+- **Statut (décision finale)** : F9 **gardée, off par défaut**
+  (`diarize: false` par défaut dans `config.rs`) — pas de
+  re-ajustage d'`auto_k` pour GPU : le « 6 » en auto sous GPU est un
+  comportement **connu, documenté** (cf. ci-dessus), pas un bug à
+  corriger.
 
 ### F10 — Accélération GPU ✅
 
@@ -382,14 +437,82 @@ résumés selon les contextes).
   relecture `transcription_json` + E2E `tldl-e2e resummarize` — LLM
   réel, GPU) ; validé dans l'app (confirmé par l'utilisateur).
 
-### F17 — Mode avancé : connecter des modèles via URL/IP 📋
+### F17 — Mode avancé : connecter des modèles via URL/IP ⏳
 
-Pointer un provider IA local ou web (à ses risques).
+**Scope arrêté** : l'étape **résumé** pointe un **provider LLM distant
+(OpenAI-compatible)** au lieu du binaire `tldl-llm` local (llama.cpp) —
+ex. serveur local Ollama / llama-server (`http://localhost:11434/v1`),
+vLLM, LM Studio ou une API web. L'ASR reste local (whisper.cpp).
 
-### F18 — Télécharger un modèle hors catalogue via une URL 📋
+- **Opt-in « à ses risques »** : `Config.llm_provider`
+  (`Option<LlmProvider>` — `base_url`, `model`, `api_key` facultatif) —
+  `None` = LLM local par défaut : le 100 % local reste la valeur par
+  défaut. C'est le **seul cas** où l'app sort de la machine : le prompt
+  **et** le résumé transitent sur le réseau (avertissement affiché dans
+  l'UI).
+- **Branchement** : `llm::summarize` — si `LlmConfig.provider` =
+  `Some`, `summarize_remote` poste sur `{base_url}/chat/completions`
+  (reqwest blocking, `role: user`, `stream: false`) au lieu de spawner
+  `tldl-llm` (le binaire n'est **pas** cherché ni lancé) ; **même
+  prompt** que le LLM local (`build_prompt` — format « rencontre »,
+  contexte F15, intervenants F9). Pas de streaming en v1 : la
+  progression saute 0 → `max_tokens`.
+- **Dégradation gracie** : même pattern que le LLM absent (F4) — une
+  erreur (réseau, HTTP, réponse vide) passe en bannière
+  (`summary_error`), la transcription reste utilisable.
+- **Traçabilité** : le modèle rapporté (`PipelineOutput.llm_model`)
+  est celui du provider si actif, sinon l'id local.
+- **UI (« Mode avancé »)** : case « Résumer via un provider LLM
+  distant » — le provider est un **formulaire** : les champs Base URL /
+  Modèle (côté provider) / Clé API (facultatif) sont un brouillon,
+  persistés au clic **« Enregistrer »** (« Annuler » rétablit la config
+  persistée) — pas de sauvegarde au clavier (un provider à moitié rempli
+  ne doit pas être actif) ; l'avertissement réseau n'est affiché que
+  quand le mode est **réellement** actif (provider persisté).
+- **Statut** : code en place (branchement + E2E `tldl-e2e llm-remote` —
+  serveur local in-process, requête conforme, contenu reçu à
+  l'identique) ; à valider dans l'app (case « Mode avancé »).
 
-Dans le mode avancé : l'utilisateur fournit l'URL d'un modèle autre
-que ceux conseillés.
+### F18 — Télécharger un modèle hors catalogue via une URL ⏳
+
+Dans le mode avancé : l'utilisateur fournit l'URL d'un modèle **autre
+que ceux conseillés** — il est enregistré et sélectionnable.
+
+- **Commande** `download_custom_model(kind, id, name, size_mb, url)` :
+  le fichier est posé dans `models/` (même contrat que F11 — `.part` +
+  renommage atomique, annulation gérée) puis **enregistré** dans
+  `Config.custom_models` (`id`, `kind`, `name`, `size_mb`).
+- **Sélecteur** : `list_models` merge le catalogue statique +
+  `custom_models` — le modèle apparaît au sélecteur et est
+  sélectionnable comme n'importe quel autre (ASR / LLM /
+  intervenants) ; disponibilité = existence du fichier.
+- **Garde-fous** : identifiant vide / nom vide / id déjà au catalogue /
+  id déjà enregistré refusés ; une annulation n'enregistre rien
+  (enregistrement seulement si le fichier est là).
+- **URL Hugging Face** (`hf_raw_url`) : un lien copié d'un navigateur est
+  souvent en `/blob/…` — cette URL sert la *page* du fichier (HTML), pas
+  le fichier. Le moteur le réécrit en `/resolve/…` (insensible à la
+  casse, casse du repo conservée) avant le téléchargement.
+- **Garde-fou taille** (`MIN_MODEL_BYTES` = 10 Mo) : un fichier de
+  quelques Ko est une page web (ex. un `/blob/` qui aurait échappé), pas
+  un modèle — refusé, retiré de `models/`, **pas** enregistré (le plus
+  petit modèle légitime du catalogue fait ~24 Mo).
+- **`custom_models` est propriétaire du backend** : seul
+  `download_custom_model` l'ajoute, seul `delete_model` le retire.
+  `set_config` (UI) ne le touche pas — le frontend étale une config qui
+  peut être périmée (ex. un choix de modèle posé après un
+  téléchargement) ; le champ est reporté de l'état courant
+  (`merge_owned_custom_models`, test unitaire). Supprimer un modèle
+  hors catalogue retire aussi son enregistrement (sinon il resterait
+  « à télécharger » sans jamais l'avoir été).
+- **UI (« Mode avancé »)** : type (LLM GGUF / ASR .bin / Intervenant
+  ONNX) + identifiant + nom + taille (Mo, affichée) + URL ; annulation
+  pendant le téléchargement (même événement `model-download-progress`
+  que F11) ; taille inconnue (0) affichée « taille n.c. », RAM omise
+  pour un modèle hors catalogue (pas de « 0 Go · 0 RAM »).
+- **Statut** : code en place (commande + UI + merge `list_models` +
+  garde-fous URL/taille) ; à valider dans l'app (téléchargement réel
+  d'un modèle hors catalogue).
 
 ### F19 — Ranger les résultats dans des dossiers ✅
 

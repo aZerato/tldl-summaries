@@ -1,6 +1,6 @@
-# TL;DW — Documentation du projet
+# TL;DL — Documentation du projet
 
-**TL;DW** (Too Long; Didn't Listen) — application **crossplateforme**
+**TL;DL** (Too Long; Didn't Listen) — application **crossplateforme**
 (Windows / macOS / Linux) : on lui passe un fichier **audio ou vidéo**
 (rencontre, entretien, réunion, podcast…), elle produit la **version
 synthétisée** — **transcription** + **résumé structuré** — grâce à des
@@ -11,7 +11,7 @@ garantie.
 > fonctionnalité arrêtée, les documents sont mis à jour. Les choix majeurs
 > sont tracés en ADR avec un statut.
 
-_Dernière mise à jour : 22/11/2026_
+_Dernière mise à jour : 01/12/2026_
 
 ## Index
 
@@ -36,15 +36,17 @@ _Dernière mise à jour : 22/11/2026_
 - **Phase** : post-MVP — MVP (F1→F6 + F11) fait ; **F1/F2/F5/F6/F7/F10/
   F13/F14/F15/F16/F19 validés dans l'app**
 - **En cours (🔧)** : F3 (FR correct sur 3 profils de débit/bruit — à
-  valider, l'audio de bench est EN) · **F9** (diarisation — code + UI
-  branchés, **à valider** au bench : étiquetage 2 intervenants + arrêt du
-  seuil de similarité, F12)
+  valider, l'audio de bench est EN)
 - **Fait (✅) cette itération** : **F12** (bench CPU + GPU — matrice
   5 / 10 / 30 min, models.md §6), **F4** (< 60 s / 10 min **atteint sur
   GPU** : 12,7 s sur RTX 4070 Ti SUPER ; 246,5 s sur CPU — viable mais
-  lent)
-- **À faire** : F12 — autres modèles ASR (F11 opt-in), F8 (export),
-  F17/F18 (mode avancé)
+  lent), **F9** (diarisation — **gardée, off par défaut** : bench F12,
+  les 3 modèles échouent sur les 2 voix du dialogue boulangerie —
+  limite modèle/données, models.md §7), **F8** (export)
+- **En code (à valider dans l'app)** : **F17** (LLM distant — provider
+  OpenAI-compatible, opt-in « à ses risques ») + **F18** (modèle hors
+  catalogue via URL) — « Mode avancé » de la page Configuration
+- **À faire** : F12 — autres modèles ASR (F11 opt-in)
 - **Choix arrêtés** : Tauri 2 + Rust · whisper.cpp · **llama.cpp intégré**
   (processus unique, 100 % portable) · FFmpeg embarqué · cible machine
   « Équilibrée » 16 Go
@@ -54,7 +56,7 @@ _Dernière mise à jour : 22/11/2026_
   modèles (opt-in)
 - **UI** : refonte visuelle du 19/11/2026 — fond sombre quasi inchangé,
   accent orange unique (`src/index.css`)
-- **Prochaine étape** : build macOS Apple Silicon (C2) — le code est
-  prêt, la build doit se faire sur un Mac ; puis F17/F18 (mode avancé)
-  + F8 (export) ; optionnel : autres modèles ASR (F11) pour compléter
-  models.md
+- **Prochaine étape** : validation dans l'app de F17/F18 (mode avancé)
+  ; build macOS Apple Silicon (C2) **en pause** — le code est prêt, la
+  build doit se faire sur un Mac (pas de Mac dispo pour l'instant) ;
+  optionnel : autres modèles ASR (F11) pour compléter models.md

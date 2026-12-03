@@ -89,6 +89,14 @@ Règles du catalogue :
 - Moteur validé E2E (`tldl-e2e download <id> <url>` — HTTP local + HTTPS réel)
   et **téléchargement HF réel confirmé dans l'app** (Gemma 3 4B, 2 489 757 856
   o, taille conforme au repo).
+- **Hors catalogue (F18)** : le « Mode avancé » (page Configuration)
+  accepte une **URL quelconque** (type ASR / LLM / intervenant) — le
+  fichier passe par le **même moteur** (`.part` + renommage atomique,
+  annulation) puis le modèle est **enregistré** (`Config.custom_models`)
+  : il apparaît au sélecteur et est sélectionnable comme les autres.
+  Normalisation Hugging Face : `/blob/…` (page HTML) → `/resolve/…`
+  (fichier brut) ; un téléchargement < 10 Mo est refusé et retiré
+  (page web, pas un modèle).
 
 ## 6. Mesures — bench F12 (21/11/2026)
 
@@ -152,19 +160,22 @@ runtime** (feature `load-dynamic` de `ort` — dlopen du prébuild embarqué
 |---|---|
 | **Wespeaker ECAPA-TDNN 512** ✅ | export ONNX `voxceleb_ECAPA512.onnx` (embedding 192-d) — le format lu par le pipeline |
 | CAM++ (Wespeaker) | `voxceleb_CAM++.onnx` — **écarté au bench F12** (ci-dessous) |
-| ~~3D-Speaker / pyannote~~ | exclues (Axera NPU w8a16 sans ORT CPU / runtime Python — ADR-008) |
+| 3D-Speaker ECAPA-TDNN | `ecapa-3dspeaker.onnx` (export ONNX **axes dynamiques**, contrat `feats`/`embs` identique — drop-in) — **écarté au bench F12** (ci-dessous) |
+| ~~pyannote~~ | exclue (runtime Python — ADR-008) |
 
-- **Choix arrêté (bench F12 fait) — ECAPA-TDNN 512, CAM++ écarté** :
-  le bench a comparé les deux par segment de transcription (pas de
-  fenêtre arbitraire) sur boulangerie (2 voix FR), JFK (1 voix EN) et
-  synthétiques (2/3 voix). Contrôle : cosinus Python↔Rust = 1,00000
-  (mêmes embeddings dans les deux langages). Résultats :
+- **Choix arrêté (bench F12 fait) — ECAPA-TDNN 512, CAM++ et
+  3D-Speaker écartés** :
+  le bench a comparé les **trois** par segment de transcription (pas
+  de fenêtre arbitraire) sur boulangerie (2 voix FR), JFK (1 voix EN)
+  et synthétiques (2/3 voix). Contrôle : cosinus Python↔Rust = 1,00000
+  (mêmes embeddings dans les deux langages) **et** torch↔ORT = 1,00000
+  sur l'export 3D-Speaker. Résultats :
 
-  | Régime | ECAPA | CAM++ |
-  |---|---|---|
-  | boulangerie (2 voix FR) | auto_k=2, 1/13, intra méd. 0,56/0,51, inter méd. 0,550 | auto_k=2, 1/13, intra 0,63/0,55, inter méd. 0,567 |
-  | JFK 1-voix (fenêtres 1,6 s) | cos méd. 0,645 | cos méd. **0,198** |
-  | synthétique 2 voix | intra 0,82/0,99, inter **0,449** (séparées) | intra **0,19/0,11**, inter 0,619 (dégénéré) |
+  | Régime | ECAPA | CAM++ | 3D-Speaker |
+  |---|---|---|---|
+  | boulangerie (2 voix FR) | auto_k=2, 1/13, intra méd. 0,56/0,51, inter méd. 0,550 | auto_k=2, 1/13, intra 0,63/0,55, inter méd. 0,567 | auto_k=2, 10/4, intraA 0,495 / intraB 0,397, inter méd. 0,466 |
+  | JFK 1-voix (fenêtres 1,6 s) | cos méd. 0,645 | cos méd. **0,198** | cos 0,700 |
+  | synthétique 2 voix | intra 0,82/0,99, inter **0,449** (séparées) | intra **0,19/0,11**, inter 0,619 (dégénéré) | intra 0,99/0,99, inter 0,762 (séparées, auto_k=2) |
 
   - **CAM++ écarté** : ses embeddings de **voix réelle** sont presque
     orthogonaux entre eux (JFK cos 0,198 ; synth. intra 0,19/0,11) —
@@ -172,16 +183,41 @@ runtime** (feature `load-dynamic` de `ort` — dlopen du prébuild embarqué
     voix : aucun clustering ne peut en tirer de structure. Sur
     boulangerie il est *pire* qu'ECAPA (inter 0,567 vs 0,550 — le
     nuage y est même plus confus).
+  - **3D-Speaker écarté** : entraîné sur des conversations (données
+    3D-Speaker), il est *fonctionnel* (JFK cos 0,700, synth. intra
+    0,99/0,99 séparées) mais il **ne sépare pas non plus** les deux
+    voix boulangerie (intraA 0,495 / intraB 0,397 ≈ inter 0,466 —
+    nuage inter-correlé, pas de structure, partition 10/4 mélangée)
+    : aucun gain face à ECAPA. L'ancienne exclusion (Axera NPU /
+    runtime Python) ne s'applique plus — le script d'export officiel
+    produit un ONNX **axes dynamiques** (`feats` [B,T,80] → `embs`
+    [B,192], drop-in, zéro code Rust) — c'est le **bench** qui
+    l'écarte, pas l'ADR-008.
   - **ECAPA conservé** — mais **limite du modèle, pas du clustering** :
     les 14 embeddings boulangerie forment un **nuage inter-correlé**
     (intra 0,56/0,51 ≈ inter 0,550) : les deux voix du dialogue ne
-    sont pas séparées par ce modèle (aucune partition ne le peut) —
-    le 1ʳ segment (intro) est seul identifié comme à part. C'est le
-    meilleur comportement disponible dans le périmètre ADR-008
-    (ONNX CPU, pas de pyannote) ; les deux modèles Wespeaker échouent
-    sur le même échantillon → c'est la limite **modèle/données**
-    (ECAPA/CAM++ entraînés sur VoxCeleb) face à une conversation FR
-    continue, pas un bug.
+    sont pas séparées par ce modèle (aucune partition ne le peut).
+    **Trois modèles** (ECAPA, CAM++, 3D-Speaker) échouent sur le même
+    échantillon → c'est la limite **modèle/données** (entraînement
+    VoxCeleb / conversations) face à une conversation FR continue,
+    pas un bug — le 1ʳ segment (intro) est seul identifié comme à
+    part. C'est le meilleur comportement disponible dans le périmètre
+    ADR-008 (ONNX CPU, pas de pyannote).
+- **Parité ASR CPU/GPU — diagnostic « 6 intervenants » de l'app** :
+  l'ASR **GPU** (config app `useGpu: true`) décale les bornes de
+  segments de ~0,3 s par rapport au CPU (boulangerie : 0/4/6/8/16/18/
+  21/24/… contre 0/4,3/6,3/8,3/16,3/…) — les embeddings par segment en
+  changent, et le **creux de la courbe de fusion glisse de k=2 (CPU) à
+  k=6 (GPU)** : auto → **6** clusters (tailles [1,5,1,5,1,1] ; courbe
+  0,80…0,18, plus grand saut g=0,14→k=6 contre g=0,10→k=2) là où le
+  CPU donne 2 (1/13). Reproduction **bit à bit** : `tldl-e2e` avec
+  `TLDL_E2E_GPU=1 TLDL_E2E_LANG=fr` (bornes de segments identiques à
+  l'app — run #33 de l'historique, partition [1,5,1,5,1,1]). Le « 6 »
+  est la sortie auto de l'app sous GPU — pas un bug d'UI (les badges
+  suivent les étiquettes du pipeline) ni un binaire obsolète.
+  **N forcé = exactement N** dans les deux cas : N=2 → 2 clusters
+  (partition CPU [1,13], GPU [2,12] — dialogue non alterné, cf.
+  ci-dessus : les deux voix ne se séparent pas sur aucun device).
 - **Détection du nombre d'intervenants (F12 — règle arrêtée)** :
   `diar::auto_k` — le **creux** de la courbe de fusion (plus grand
   saut ≥ `MIN_GAP` = **0,05**) **et** la **condition d'effondrement** :

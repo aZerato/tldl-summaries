@@ -4,12 +4,19 @@ import ConfirmDialog from "../components/ConfirmDialog";
 import {
   cancelModelDownload,
   deleteModel,
+  downloadCustomModel,
   downloadModel,
+  getConfig,
   listDevices,
   listModels,
   setConfig,
 } from "../api/tauri";
-import type { AppConfig, DeviceInfo, ModelInfo } from "../types";
+import type {
+  AppConfig,
+  DeviceInfo,
+  LlmProvider,
+  ModelInfo,
+} from "../types";
 
 interface Props {
   config: AppConfig;
@@ -32,6 +39,15 @@ export default function SettingsPage({ config, onChange }: Props) {
   const [error, setError] = useState<string | null>(null);
   // Suppression d'un modèle : `toDelete` posé = boîte ouverte.
   const [toDelete, setToDelete] = useState<ModelInfo | null>(null);
+
+  // F18 : formulaire « modèle hors catalogue » (mode avancé) — l'utilisateur
+  // fournit l'URL d'un modèle autre que ceux conseillés.
+  const [cmKind, setCmKind] = useState<"asr" | "llm" | "diar">("llm");
+  const [cmId, setCmId] = useState("");
+  const [cmName, setCmName] = useState("");
+  const [cmSize, setCmSize] = useState(0);
+  const [cmUrl, setCmUrl] = useState("");
+  const [cmBusy, setCmBusy] = useState(false);
 
   useEffect(() => {
     listModels()
@@ -59,6 +75,22 @@ export default function SettingsPage({ config, onChange }: Props) {
   const llm = models.filter((m) => m.kind === "llm");
   const diar = models.filter((m) => m.kind === "diar");
   const busy = dl !== null;
+  // F17 : `prov` = provider **persisté** (la vérité — le mode n'est actif
+  // qu'une fois persisté) ; `provDraft` = brouillon du formulaire.
+  const prov = config.llmProvider;
+  const [provDraft, setProvDraft] = useState<LlmProvider | null>(prov);
+  const [provSaved, setProvSaved] = useState(false);
+
+  // F18 : progression du téléchargement hors catalogue (mêmes événements
+  // que F11) — le total connu est le `Content-Length`, sinon la taille
+  // saisie par l'utilisateur (0 = inconnue).
+  const dlTotal = dl ? (dl.total > 0 ? dl.total : cmSize * MB) : 0;
+  const dlPct = dl && dlTotal > 0 ? Math.min(100, (dl.received / dlTotal) * 100) : 0;
+  const dlLabel = dl
+    ? dlTotal > 0
+      ? `${(dl.received / MB).toFixed(0)} / ${(dlTotal / MB).toFixed(0)} Mo`
+      : `${(dl.received / MB).toFixed(0)} Mo reçus`
+    : "";
 
   function save(next: AppConfig) {
     onChange(next);
@@ -102,6 +134,66 @@ export default function SettingsPage({ config, onChange }: Props) {
     deleteModel(m.id)
       .then(() => listModels().then(setModels).catch(() => undefined))
       .catch((err) => setError(String(err)));
+  }
+
+  // F18 : téléchargement du modèle hors catalogue — même contrat que F11
+  // (`.part` + renommage atomique, annulation gérée) ; le modèle est ensuite
+  // enregistré au sélecteur.
+  function downloadCustom() {
+    if (!cmId.trim() || !cmName.trim() || !cmUrl.trim() || cmBusy) return;
+    const id = cmId.trim();
+    setCmBusy(true);
+    setDl({ id, received: 0, total: 0 });
+    setError(null);
+    downloadCustomModel(cmKind, id, cmName.trim(), cmSize, cmUrl.trim())
+      .then(() => {
+        setCmId("");
+        setCmName("");
+        setCmSize(0);
+        setCmUrl("");
+        // Le backend est la source de vérité de `customModels` — on la
+        // recharge (sinon la prochaine sauvegarde étalerait une copie
+        // périmée du frontend).
+        getConfig()
+          .then(onChange)
+          .catch(() => undefined);
+        listModels()
+          .then(setModels)
+          .catch(() => undefined);
+      })
+      .catch((err) => setError(String(err)))
+      .finally(() => {
+        setCmBusy(false);
+        setDl(null);
+      });
+  }
+
+  function doCancelCustom() {
+    cancelModelDownload(cmId.trim()).catch(() => undefined);
+  }
+
+  // F17 : le provider est un **formulaire** — les champs (Base URL,
+  // modèle, clé) sont un brouillon, persistés au clic « Enregistrer »
+  // (pas de sauvegarde au clavier : un provider à moitié rempli ne doit
+  // pas être actif — l'app reste 100 % local tant qu'il n'est pas
+  // persisté).
+  function editProv(patch: Partial<LlmProvider>) {
+    if (!provDraft) return;
+    setProvDraft({ ...provDraft, ...patch });
+    setProvSaved(false);
+  }
+
+  function saveProvider() {
+    if (!provDraft) return;
+    save({
+      ...config,
+      llmProvider: {
+        baseUrl: provDraft.baseUrl.trim(),
+        model: provDraft.model.trim(),
+        apiKey: provDraft.apiKey.trim(),
+      },
+    });
+    setProvSaved(true);
   }
 
   function dlControl(m: ModelInfo) {
@@ -178,7 +270,8 @@ export default function SettingsPage({ config, onChange }: Props) {
               />
               <span className="model-name">{m.name}</span>
               <span className="muted">
-                {m.sizeMb} Mo · ~{m.ramGb} Go RAM
+                {m.sizeMb > 0 ? `${m.sizeMb} Mo` : "taille n.c."}
+                {m.ramGb > 0 ? ` · ~${m.ramGb} Go RAM` : ""}
                 {m.available ? "" : " · à télécharger"}
               </span>
               {m.isDefault && <span className="badge">défaut</span>}
@@ -204,8 +297,10 @@ export default function SettingsPage({ config, onChange }: Props) {
               />
               <span className="model-name">{m.name}</span>
               <span className="muted">
-                {(m.sizeMb / 1024).toFixed(1).replace(".", ",")} Go ·
-                ~{m.ramGb} Go RAM
+                {m.sizeMb > 0
+                  ? `${(m.sizeMb / 1024).toFixed(1).replace(".", ",")} Go`
+                  : "taille n.c."}
+                {m.ramGb > 0 ? ` · ~${m.ramGb} Go RAM` : ""}
                 {m.available ? "" : " · à télécharger"}
               </span>
               {m.isDefault && <span className="badge">défaut</span>}
@@ -216,10 +311,10 @@ export default function SettingsPage({ config, onChange }: Props) {
       </section>
 
       <section className="card">
-        <h3>Intervenants — séparation (F9)</h3>
+        <h3>Intervenants — séparation</h3>
         <p className="muted">
           Qui a parlé quand : un intervenant par segment. Le modèle
-          d'embeddings est au format ONNX (F11 opt-in) ; sans lui, la
+          d'embeddings est au format ONNX ; sans lui, la
           séparation se désactive d'elle-même (dégradation gracie).
         </p>
         <label className="field field-check">
@@ -241,7 +336,7 @@ export default function SettingsPage({ config, onChange }: Props) {
             <label className="model-pick">
               <span className="model-name">{m.name}</span>
               <span className="muted">
-                {m.sizeMb} Mo
+                {m.sizeMb > 0 ? `${m.sizeMb} Mo` : "taille n.c."}
                 {m.available ? "" : " · à télécharger"}
               </span>
             </label>
@@ -325,6 +420,172 @@ export default function SettingsPage({ config, onChange }: Props) {
             (build CPU-only ou machine sans GPU — C3 « GPU optionnel, CPU
             viable »).
           </div>
+        )}
+      </section>
+
+      <section className="card">
+        <h3>Mode avancé</h3>
+        <p className="muted">
+          Options pour aller plus loin — à vos risques et à vos
+          responsabilités : le 100 % local reste la valeur par défaut.
+        </p>
+
+        <label className="field field-check">
+          <input
+            type="checkbox"
+            checked={provDraft !== null}
+            onChange={(e) => {
+              setProvSaved(false);
+              // Cocher ouvre le formulaire (brouillon — rien n'est actif
+              // tant que « Enregistrer » n'est pas cliqué) ; décocher
+              // désactive le mode (config persistée à null).
+              if (e.target.checked) {
+                setProvDraft({
+                  baseUrl: "http://localhost:11434/v1",
+                  model: "",
+                  apiKey: "",
+                });
+              } else {
+                setProvDraft(null);
+                save({ ...config, llmProvider: null });
+              }
+            }}
+          />
+          Résumer via un provider LLM distant (OpenAI-compatible)
+        </label>
+        {provDraft !== null && (
+          <>
+            <label className="field">
+              Base URL
+              <input
+                type="text"
+                value={provDraft.baseUrl}
+                placeholder="http://localhost:11434/v1"
+                onChange={(e) => editProv({ baseUrl: e.target.value })}
+              />
+              <span className="muted">
+                La requête part sur <code>{(provDraft.baseUrl || "…").trimEnd() + "/chat/completions"}</code> —
+                Ollama (<code>/v1</code>), llama-server, vLLM, LM Studio…
+              </span>
+            </label>
+            <label className="field">
+              Modèle (côté provider)
+              <input
+                type="text"
+                value={provDraft.model}
+                placeholder="llama3.1"
+                onChange={(e) => editProv({ model: e.target.value })}
+              />
+            </label>
+            <label className="field">
+              Clé API (facultatif)
+              <input
+                type="password"
+                value={provDraft.apiKey}
+                onChange={(e) => editProv({ apiKey: e.target.value })}
+              />
+            </label>
+            <div className="row" style={{ marginTop: 0 }}>
+              <button
+                className="btn primary"
+                disabled={
+                  !provDraft.baseUrl.trim() || !provDraft.model.trim()
+                }
+                onClick={saveProvider}
+              >
+                Enregistrer
+              </button>
+              <button className="btn" onClick={() => setProvDraft(prov)}>
+                Annuler
+              </button>
+              {provSaved && <span className="muted">Enregistré ✓</span>}
+            </div>
+            {prov !== null && (
+              <div className="error" role="alert">
+                Attention : le prompt et le résumé transitent sur le réseau —
+                le 100 % local est désactivé tant que ce mode est actif.
+                C'est le provider (pas le LLM local choisi ci-dessus) qui
+                produit le résumé.
+              </div>
+            )}
+          </>
+        )}
+
+        <h3 style={{ marginTop: 16 }}>
+          Télécharger un modèle hors catalogue (URL)
+        </h3>
+        <p className="muted">
+          Un modèle autre que ceux conseillés : l'URL du fichier
+          (GGUF / .bin / .onnx) — il sera enregistré au sélecteur ci-
+          dessus et sélectionnable.
+        </p>
+        <div className="row" style={{ marginTop: 0 }}>
+          <label className="field" style={{ margin: 0, flex: "0 1 120px" }}>
+            Type
+            <select
+              value={cmKind}
+              onChange={(e) => setCmKind(e.target.value as "asr" | "llm" | "diar")}
+            >
+              <option value="llm">LLM (GGUF)</option>
+              <option value="asr">ASR (whisper .bin)</option>
+              <option value="diar">Intervenant (ONNX)</option>
+            </select>
+          </label>
+          <label className="field" style={{ margin: 0, flex: 1 }}>
+            Identifiant
+            <input
+              type="text"
+              value={cmId}
+              placeholder="mon-modele"
+              onChange={(e) => setCmId(e.target.value)}
+            />
+          </label>
+          <label className="field" style={{ margin: 0, flex: 1 }}>
+            Nom
+            <input
+              type="text"
+              value={cmName}
+              placeholder="Mon modèle 7B"
+              onChange={(e) => setCmName(e.target.value)}
+            />
+          </label>
+          <label className="field" style={{ margin: 0, flex: "0 1 90px" }}>
+            Taille (Mo)
+            <input
+              type="number"
+              min={0}
+              value={cmSize}
+              onChange={(e) => setCmSize(Number(e.target.value))}
+            />
+          </label>
+        </div>
+        <label className="field">
+          URL
+          <input
+            type="text"
+            value={cmUrl}
+            placeholder="https://huggingface.co/…/resolve/main/modèle.gguf"
+            onChange={(e) => setCmUrl(e.target.value)}
+          />
+        </label>
+        {dl && dl.id === cmId.trim() ? (
+          <span className="dl">
+            <span className="dl-bar">
+              <span style={{ width: `${dlPct}%` }} />
+            </span>
+            <span className="dl-pct">{dlLabel}</span>
+            <button className="btn" onClick={doCancelCustom}>
+              Annuler
+            </button>
+          </span>
+        ) : (
+          <button
+            className="btn primary"
+            disabled={busy || !cmId.trim() || !cmName.trim() || !cmUrl.trim()}
+            onClick={downloadCustom}
+          >
+            {cmBusy ? "Téléchargement…" : "Télécharger et enregistrer"}
+          </button>
         )}
       </section>
       {toDelete && (

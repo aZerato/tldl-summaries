@@ -3,6 +3,47 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+use crate::models::ModelKind;
+
+/// F17 : provider LLM distant (OpenAI-compatible) — opt-in « à ses risques ».
+///
+/// Quand il est actif, l'étape **résumé** pointe ce provider au lieu du
+/// binaire `tldl-llm` local (llama.cpp) : le prompt est envoyé à
+/// `{base_url}/chat/completions`. C'est le seul cas où l'app sort de la
+/// machine (le prompt + le résumé transitent sur le réseau) — d'où l'opt-in
+/// assumé (le 100 % local reste la valeur par défaut : `llm_provider = None`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LlmProvider {
+    /// Base URL OpenAI-compatible — ex. `http://localhost:11434/v1` (Ollama),
+    /// `http://localhost:8080/v1` (llama-server), une API web. La requête
+    /// part sur `{base_url}/chat/completions`.
+    pub base_url: String,
+    /// Identifiant du modèle **côté provider** (ex. `llama3.1`,
+    /// `qwen2.5:7b`) — pas l'id du catalogue local.
+    pub model: String,
+    /// Clé API — beaucoup de providers locaux n'en demandent pas.
+    #[serde(default)]
+    pub api_key: String,
+}
+
+/// F18 : modèle téléchargé **hors catalogue** via une URL (mode avancé) —
+/// enregistré pour apparaître au sélecteur de modèles et être sélectionnable.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomModel {
+    /// Identifiant — devient le nom de fichier local (`llm-<id>.gguf`,
+    /// `whisper-<id>.bin`, `diar-<id>.onnx`).
+    pub id: String,
+    /// Nature du modèle (ASR / LLM / intervenants).
+    pub kind: ModelKind,
+    /// Libellé d'affichage (sélecteur de modèles).
+    pub name: String,
+    /// Poids estimé, en Mo (affichage) ; `0` = inconnu.
+    #[serde(default)]
+    pub size_mb: u32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Config {
@@ -25,6 +66,14 @@ pub struct Config {
     /// au moment de la transcription (argument `run_pipeline`).
     #[serde(default)]
     pub diarize: bool,
+    /// F17 : provider LLM distant (OpenAI-compatible) — `None` = LLM local
+    /// (llama.cpp) par défaut. Opt-in « à ses risques » (le résumé transite
+    /// sur le réseau).
+    #[serde(default)]
+    pub llm_provider: Option<LlmProvider>,
+    /// F18 : modèles téléchargés hors catalogue via URL (mode avancé).
+    #[serde(default)]
+    pub custom_models: Vec<CustomModel>,
 }
 
 impl Default for Config {
@@ -37,6 +86,8 @@ impl Default for Config {
             temperature: 0.3,
             use_gpu: false,
             diarize: false,
+            llm_provider: None,
+            custom_models: Vec::new(),
         }
     }
 }

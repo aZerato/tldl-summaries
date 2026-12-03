@@ -154,4 +154,30 @@ export interface AppConfig {
    *  d'intervenants (auto / N) n'est pas persisté : il est demandé au
    *  moment de la transcription (argument de `run_pipeline`). */
   diarize: boolean;
+  /** F17 : provider LLM distant (OpenAI-compatible) — `null` = LLM local
+   *  (llama.cpp) par défaut. Opt-in « à ses risques » (le résumé transite
+   *  sur le réseau). */
+  llmProvider: LlmProvider | null;
+  /** F18 : modèles téléchargés hors catalogue via URL (mode avancé). */
+  customModels: CustomModel[];
+}
+
+/** F17 : provider LLM distant — le prompt est envoyé à
+ *  `{baseUrl}/chat/completions` (OpenAI-compatible). */
+export interface LlmProvider {
+  /** Base URL — ex. `http://localhost:11434/v1` (Ollama). */
+  baseUrl: string;
+  /** Identifiant du modèle côté provider (ex. `llama3.1`, `qwen2.5:7b`). */
+  model: string;
+  /** Clé API (beaucoup de providers locaux n'en demandent pas). */
+  apiKey: string;
+}
+
+/** F18 : modèle téléchargé hors catalogue via une URL (mode avancé). */
+export interface CustomModel {
+  id: string;
+  /** "asr" | "llm" | "diar" */
+  kind: string;
+  name: string;
+  sizeMb: number;
 }

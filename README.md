@@ -1,4 +1,4 @@
-# TL;DW — tldl-summaries
+# TL;DL — tldl-summaries
 
 Synthèse locale d'audio/vidéo : import d'un fichier → **transcription**
 (whisper.cpp) + **résumé structuré** (llama.cpp), 100 % hors ligne.
@@ -15,6 +15,8 @@ Résultat d'un résumé pour le contexte attendu
 
 ![tldl](./docs/img/tldl-summary.png)
 
+![tldl](./docs/img/tldl-summary-2.png)
+
 Historique de vos transcriptions
 
 ![tldl](./docs/img/tldl-history.png)
@@ -28,6 +30,14 @@ Configuration
 ![tldl](./docs/img/tldl-config-1.png)
 
 ![tldl](./docs/img/tldl-config-2.png)
+
+![tldl](./docs/img/tldl-config-3.png)
+
+![tldl](./docs/img/tldl-config-4.png)
+
+![tldl](./docs/img/tldl-config-5.png)
+
+![tldl](./docs/img/tldl-config-6.png)
 
 👉 Référence du projet : [docs/](docs/) — architecture, features, modèles.
 
