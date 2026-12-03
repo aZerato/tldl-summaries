@@ -61,6 +61,7 @@ tldl-summaries/
 ├─ src/                       # frontend (React + TS, Vite)
 │  ├─ pages/                  # Import / Result / History / Contexts / Settings
 │  ├─ components/             # SegmentList, Progress…
+│  ├─ i18n.ts                 # F20 : tables de chaînes FR/EN (pas de lib i18n)
 │  ├─ export.ts               # F8 : contenus d'export (txt / md / srt / json)
 │  └─ api/tauri.ts           # appels aux commands
 ├─ models/                    # modèles GGUF (hors git)
@@ -92,6 +93,8 @@ Résumé structuré             ← tldl-llm (llama.cpp) : prompt « rencontre �
    │                            ou provider distant (F17, opt-in, OpenAI-compatible)
     │                            contexte F15 (remplace le format par défaut)
    │                            transcription avec intervenants (F9)
+    │                            F20 : langue (auto / fr / en) — prompt +
+                                  langue de sortie (même champ que l'ASR)
    ▼
 UI : double-vue (Transcription | Résumé) + historique (SQLite)
    │  F14 : section consignée (records.section_start / section_end)
@@ -117,8 +120,20 @@ UI : double-vue (Transcription | Résumé) + historique (SQLite)
 - Entrée : transcription horodatée.
 - Sortie Markdown : Synthèse (1 paragraphe) / Points clés / Décisions /
   Actions à venir (qui · quoi · échéance).
-- Règles : langue de la transcription ; rien d'inventé ; incertitude
-  formulée explicitement ; « rien à signaler » accepté.
+- **Langue (F20)** : `config.language` (auto / fr / en — le **même champ**
+  que le bias ASR) pilote le prompt via `build_prompt(language)` :
+  - `fr` : prompt FR + « produis le résumé en français » ;
+  - `en` : prompt **entièrement** EN (sections Summary / Key points /
+    Decisions / Upcoming actions) + « produce the summary in English » ;
+  - `auto` (et codes inconnus) : prompt FR + « reste dans la langue de la
+    transcription » — le comportement d'origine, inchangé.
+  Le prompt est écrit **dans la langue cible** (`FR_PROMPTS` /
+  `EN_PROMPTS` — pas de mélange FR/EN) ; le re-résumé (F16) lit la langue
+  dans la config (`re_summarize`) ; **premier lancement** : la valeur par
+  défaut est la langue du système (webview `navigator.language` —
+  `fr` / `en`, sinon `auto`) — one-shot, persistée à la config.
+- Règles : rien d'inventé ; incertitude formulée explicitement ;
+  « rien à signaler » accepté.
 
 ### 5.2 LLM : binaire dédié `tldl-llm`
 
@@ -215,7 +230,8 @@ chaque segment porte l'étiquette de son propre cluster (« Intervenante
 
 Spécification : features.md F6. Contenu : ASR (modèle, quantification,
 device), LLM (modèle, quantification, température, contexte),
-téléchargements opt-in, estimation RAM/VRAM, profils
+**langue** (auto / fr / en — F20 : pilote aussi l'interface et le prompt
+de résumé), téléchargements opt-in, estimation RAM/VRAM, profils
 (Léger / Équilibré / Puissant, cf. [models.md](models.md)).
 
 ## 7. Stockage & confidentialité
@@ -225,7 +241,11 @@ téléchargements opt-in, estimation RAM/VRAM, profils
   après chaque pipeline réussi et chaque re-résumé ; recherche plein
   texte ; réouverture (F7).
 - **Contextes (F15)** : table `contexts` (même base) ; le nom du contexte
-  utilisé est consigné dans `records` (`context_name`).
+  utilisé est consigné dans `records` (`context_name`) — le contexte par
+  défaut (aucun) est consigné **vide** (F20) ; les enregistrements
+  antérieurs portent le libellé FR figé d'alors, **normalisé à
+  l'affichage** par l'UI (`isDefaultContext`) — pas de libellé FR
+  visible dans une interface EN.
 - **Dossiers (F19)** : table `folders` + `records.folder_id` — au plus un
   dossier par enregistrement ; supprimer un dossier ne supprime aucun
   résultat (ses enregistrements repassent « Sans dossier »).

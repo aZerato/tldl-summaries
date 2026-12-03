@@ -17,6 +17,7 @@ import type {
   LlmProvider,
   ModelInfo,
 } from "../types";
+import { useT } from "../i18n";
 
 interface Props {
   config: AppConfig;
@@ -32,6 +33,7 @@ interface Dl {
 const MB = 1024 * 1024;
 
 export default function SettingsPage({ config, onChange }: Props) {
+  const t = useT();
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [devices, setDevices] = useState<DeviceInfo[]>([]);
   const [saved, setSaved] = useState(false);
@@ -88,8 +90,11 @@ export default function SettingsPage({ config, onChange }: Props) {
   const dlPct = dl && dlTotal > 0 ? Math.min(100, (dl.received / dlTotal) * 100) : 0;
   const dlLabel = dl
     ? dlTotal > 0
-      ? `${(dl.received / MB).toFixed(0)} / ${(dlTotal / MB).toFixed(0)} Mo`
-      : `${(dl.received / MB).toFixed(0)} Mo reçus`
+      ? t("settings.dlProgress", {
+          a: (dl.received / MB).toFixed(0),
+          b: (dlTotal / MB).toFixed(0),
+        })
+      : t("settings.dlReceived", { a: (dl.received / MB).toFixed(0) })
     : "";
 
   function save(next: AppConfig) {
@@ -207,10 +212,13 @@ export default function SettingsPage({ config, onChange }: Props) {
             <span style={{ width: `${pct}%` }} />
           </span>
           <span className="dl-pct">
-            {(dl.received / MB).toFixed(0)} / {(total / MB).toFixed(0)} Mo
+            {t("settings.dlProgress", {
+              a: (dl.received / MB).toFixed(0),
+              b: (total / MB).toFixed(0),
+            })}
           </span>
           <button className="btn" onClick={doCancel}>
-            Annuler
+            {t("common.cancel")}
           </button>
         </span>
       );
@@ -221,7 +229,7 @@ export default function SettingsPage({ config, onChange }: Props) {
         disabled={busy}
         onClick={() => startDownload(m.id)}
       >
-        Télécharger ({m.sizeMb} Mo)
+        {t("settings.download", { size: m.sizeMb })}
       </button>
     );
   }
@@ -231,7 +239,7 @@ export default function SettingsPage({ config, onChange }: Props) {
       return (
         <span className="dl-cell">
           <button className="btn danger" onClick={() => doDelete(m)}>
-            Supprimer
+            {t("common.delete")}
           </button>
         </span>
       );
@@ -241,12 +249,8 @@ export default function SettingsPage({ config, onChange }: Props) {
 
   return (
     <div className="page">
-      <h2>Configuration</h2>
-      <p className="muted">
-        Les modèles sont stockés localement, téléchargement opt-in.
-        Hors ligne : déposez les fichiers GGUF/.bin à la main dans le dossier
-        <code> models/</code> de l'app.
-      </p>
+      <h2>{t("settings.title")}</h2>
+      <p className="muted">{t("settings.intro")}</p>
 
       {error && (
         <div className="error" role="alert">
@@ -255,7 +259,7 @@ export default function SettingsPage({ config, onChange }: Props) {
       )}
 
       <section className="card">
-        <h3>ASR — transcription (whisper.cpp)</h3>
+        <h3>{t("settings.asr")}</h3>
         {asr.map((m) => (
           <div
             key={m.id}
@@ -270,11 +274,11 @@ export default function SettingsPage({ config, onChange }: Props) {
               />
               <span className="model-name">{m.name}</span>
               <span className="muted">
-                {m.sizeMb > 0 ? `${m.sizeMb} Mo` : "taille n.c."}
-                {m.ramGb > 0 ? ` · ~${m.ramGb} Go RAM` : ""}
-                {m.available ? "" : " · à télécharger"}
+                {m.sizeMb > 0 ? t("common.mb", { n: m.sizeMb }) : t("common.sizeUnknown")}
+                {m.ramGb > 0 ? ` · ${t("common.ramGb", { n: m.ramGb })}` : ""}
+                {m.available ? "" : ` · ${t("common.toDownload")}`}
               </span>
-              {m.isDefault && <span className="badge">défaut</span>}
+              {m.isDefault && <span className="badge">{t("common.default")}</span>}
             </label>
             {rowCell(m)}
           </div>
@@ -282,7 +286,7 @@ export default function SettingsPage({ config, onChange }: Props) {
       </section>
 
       <section className="card">
-        <h3>LLM — résumé (llama.cpp)</h3>
+        <h3>{t("settings.llm")}</h3>
         {llm.map((m) => (
           <div
             key={m.id}
@@ -298,12 +302,12 @@ export default function SettingsPage({ config, onChange }: Props) {
               <span className="model-name">{m.name}</span>
               <span className="muted">
                 {m.sizeMb > 0
-                  ? `${(m.sizeMb / 1024).toFixed(1).replace(".", ",")} Go`
-                  : "taille n.c."}
-                {m.ramGb > 0 ? ` · ~${m.ramGb} Go RAM` : ""}
-                {m.available ? "" : " · à télécharger"}
+                  ? `${(m.sizeMb / 1024).toFixed(1).replace(".", ",")} ${t("common.go")}`
+                  : t("common.sizeUnknown")}
+                {m.ramGb > 0 ? ` · ${t("common.ramGb", { n: m.ramGb })}` : ""}
+                {m.available ? "" : ` · ${t("common.toDownload")}`}
               </span>
-              {m.isDefault && <span className="badge">défaut</span>}
+              {m.isDefault && <span className="badge">{t("common.default")}</span>}
             </label>
             {rowCell(m)}
           </div>
@@ -311,33 +315,26 @@ export default function SettingsPage({ config, onChange }: Props) {
       </section>
 
       <section className="card">
-        <h3>Intervenants — séparation</h3>
-        <p className="muted">
-          Qui a parlé quand : un intervenant par segment. Le modèle
-          d'embeddings est au format ONNX ; sans lui, la
-          séparation se désactive d'elle-même (dégradation gracie).
-        </p>
+        <h3>{t("settings.diar")}</h3>
+        <p className="muted">{t("settings.diarIntro")}</p>
         <label className="field field-check">
           <input
             type="checkbox"
             checked={config.diarize}
             onChange={(e) => save({ ...config, diarize: e.target.checked })}
           />
-          Séparer les intervenants
+          {t("settings.diarCheck")}
         </label>
         {config.diarize && (
-          <p className="muted">
-            Le nombre d'intervenants (auto / N) est demandé au moment de la
-            transcription (page d'import), pas réglé ici.
-          </p>
+          <p className="muted">{t("settings.diarNote")}</p>
         )}
         {diar.map((m) => (
           <div className="model-row" key={m.id}>
             <label className="model-pick">
               <span className="model-name">{m.name}</span>
               <span className="muted">
-                {m.sizeMb > 0 ? `${m.sizeMb} Mo` : "taille n.c."}
-                {m.available ? "" : " · à télécharger"}
+                {m.sizeMb > 0 ? t("common.mb", { n: m.sizeMb }) : t("common.sizeUnknown")}
+                {m.available ? "" : ` · ${t("common.toDownload")}`}
               </span>
             </label>
             {rowCell(m)}
@@ -346,21 +343,22 @@ export default function SettingsPage({ config, onChange }: Props) {
       </section>
 
       <section className="card">
-        <h3>Général</h3>
+        <h3>{t("settings.general")}</h3>
         <label className="field">
-          Langue
+          {t("settings.language")}
           <select
             value={config.language}
             onChange={(e) => save({ ...config, language: e.target.value })}
           >
-            <option value="auto">auto</option>
-            <option value="fr">français</option>
-            <option value="en">anglais</option>
+            <option value="auto">{t("settings.auto")}</option>
+            <option value="fr">{t("settings.french")}</option>
+            <option value="en">{t("settings.english")}</option>
           </select>
         </label>
         <label className="field">
-          Température LLM (
-          {config.temperature.toFixed(1).replace(".", ",")})
+          {t("settings.temperature", {
+            v: config.temperature.toFixed(1).replace(".", ","),
+          })}
           <input
             type="range"
             min={0}
@@ -371,13 +369,10 @@ export default function SettingsPage({ config, onChange }: Props) {
               save({ ...config, temperature: Number(e.target.value) })
             }
           />
-          <span className="muted">
-            Plus c'est haut, plus le résumé varie (risque de répétitions) ;
-            plus c'est bas, plus il est stable et factuel.
-          </span>
+          <span className="muted">{t("settings.temperatureNote")}</span>
         </label>
         <label className="field">
-          Profil
+          {t("settings.profile")}
           <select
             value={config.profile}
             onChange={(e) =>
@@ -387,48 +382,42 @@ export default function SettingsPage({ config, onChange }: Props) {
               })
             }
           >
-            <option value="leger">Léger — 8 Go</option>
-            <option value="equilibre">Équilibré — 16 Go</option>
-            <option value="puissant">Puissant — 32 Go / GPU</option>
+            <option value="leger">{t("settings.profileLight")}</option>
+            <option value="equilibre">{t("settings.profileBalanced")}</option>
+            <option value="puissant">{t("settings.profilePower")}</option>
           </select>
-          <span className="muted">
-            Configuration conseillée selon la RAM de la machine — indicatif
-            : ne modifie pas les modèles choisis ci-dessus.
-          </span>
+          <span className="muted">{t("settings.profileNote")}</span>
         </label>
       </section>
 
       <section className="card">
-        <h3>Accélération</h3>
+        <h3>{t("settings.accel")}</h3>
         <label className="field field-check">
           <input
             type="checkbox"
             checked={config.useGpu}
             onChange={(e) => save({ ...config, useGpu: e.target.checked })}
           />
-          Utiliser le GPU s'il en existe un (sinon bascule automatique sur CPU)
+          {t("settings.gpu")}
         </label>
         <div className="muted">
-          Devices détectés :{" "}
-          {devices.length > 0
-            ? devices.map((d) => `${d.name} (${d.kind})`).join(" · ")
-            : "aucun"}
+          {t("settings.devices", {
+            list:
+              devices.length > 0
+                ? devices.map((d) => `${d.name} (${d.kind})`).join(" · ")
+                : t("settings.noDevice"),
+          })}
         </div>
         {config.useGpu && !devices.some((d) => d.kind === "gpu" || d.kind === "igpu") && (
           <div className="error" role="alert">
-            Aucun GPU détecté : chaque pipeline basculera sur le CPU
-            (build CPU-only ou machine sans GPU — C3 « GPU optionnel, CPU
-            viable »).
+            {t("settings.noGpu")}
           </div>
         )}
       </section>
 
       <section className="card">
-        <h3>Mode avancé</h3>
-        <p className="muted">
-          Options pour aller plus loin — à vos risques et à vos
-          responsabilités : le 100 % local reste la valeur par défaut.
-        </p>
+        <h3>{t("settings.advanced")}</h3>
+        <p className="muted">{t("settings.advancedIntro")}</p>
 
         <label className="field field-check">
           <input
@@ -451,12 +440,12 @@ export default function SettingsPage({ config, onChange }: Props) {
               }
             }}
           />
-          Résumer via un provider LLM distant (OpenAI-compatible)
+          {t("settings.provCheck")}
         </label>
         {provDraft !== null && (
           <>
             <label className="field">
-              Base URL
+              {t("settings.baseUrl")}
               <input
                 type="text"
                 value={provDraft.baseUrl}
@@ -464,12 +453,15 @@ export default function SettingsPage({ config, onChange }: Props) {
                 onChange={(e) => editProv({ baseUrl: e.target.value })}
               />
               <span className="muted">
-                La requête part sur <code>{(provDraft.baseUrl || "…").trimEnd() + "/chat/completions"}</code> —
-                Ollama (<code>/v1</code>), llama-server, vLLM, LM Studio…
+                {t("settings.baseUrlPrefix")}
+                <code>
+                  {(provDraft.baseUrl || "…").trimEnd() + "/chat/completions"}
+                </code>{" "}
+                {t("settings.baseUrlSuffix")}
               </span>
             </label>
             <label className="field">
-              Modèle (côté provider)
+              {t("settings.provModel")}
               <input
                 type="text"
                 value={provDraft.model}
@@ -478,7 +470,7 @@ export default function SettingsPage({ config, onChange }: Props) {
               />
             </label>
             <label className="field">
-              Clé API (facultatif)
+              {t("settings.apiKey")}
               <input
                 type="password"
                 value={provDraft.apiKey}
@@ -493,64 +485,57 @@ export default function SettingsPage({ config, onChange }: Props) {
                 }
                 onClick={saveProvider}
               >
-                Enregistrer
+                {t("common.save")}
               </button>
               <button className="btn" onClick={() => setProvDraft(prov)}>
-                Annuler
+                {t("common.cancel")}
               </button>
-              {provSaved && <span className="muted">Enregistré ✓</span>}
+              {provSaved && (
+                <span className="muted">{t("common.saved")}</span>
+              )}
             </div>
             {prov !== null && (
               <div className="error" role="alert">
-                Attention : le prompt et le résumé transitent sur le réseau —
-                le 100 % local est désactivé tant que ce mode est actif.
-                C'est le provider (pas le LLM local choisi ci-dessus) qui
-                produit le résumé.
+                {t("settings.provWarning")}
               </div>
             )}
           </>
         )}
 
-        <h3 style={{ marginTop: 16 }}>
-          Télécharger un modèle hors catalogue (URL)
-        </h3>
-        <p className="muted">
-          Un modèle autre que ceux conseillés : l'URL du fichier
-          (GGUF / .bin / .onnx) — il sera enregistré au sélecteur ci-
-          dessus et sélectionnable.
-        </p>
+        <h3 style={{ marginTop: 16 }}>{t("settings.customModel")}</h3>
+        <p className="muted">{t("settings.customModelIntro")}</p>
         <div className="row" style={{ marginTop: 0 }}>
           <label className="field" style={{ margin: 0, flex: "0 1 120px" }}>
-            Type
+            {t("settings.type")}
             <select
               value={cmKind}
               onChange={(e) => setCmKind(e.target.value as "asr" | "llm" | "diar")}
             >
-              <option value="llm">LLM (GGUF)</option>
-              <option value="asr">ASR (whisper .bin)</option>
-              <option value="diar">Intervenant (ONNX)</option>
+              <option value="llm">{t("settings.typeLlm")}</option>
+              <option value="asr">{t("settings.typeAsr")}</option>
+              <option value="diar">{t("settings.typeDiar")}</option>
             </select>
           </label>
           <label className="field" style={{ margin: 0, flex: 1 }}>
-            Identifiant
+            {t("settings.id")}
             <input
               type="text"
               value={cmId}
-              placeholder="mon-modele"
+              placeholder={t("settings.idPh")}
               onChange={(e) => setCmId(e.target.value)}
             />
           </label>
           <label className="field" style={{ margin: 0, flex: 1 }}>
-            Nom
+            {t("settings.name")}
             <input
               type="text"
               value={cmName}
-              placeholder="Mon modèle 7B"
+              placeholder={t("settings.namePh")}
               onChange={(e) => setCmName(e.target.value)}
             />
           </label>
           <label className="field" style={{ margin: 0, flex: "0 1 90px" }}>
-            Taille (Mo)
+            {t("settings.size")}
             <input
               type="number"
               min={0}
@@ -560,11 +545,11 @@ export default function SettingsPage({ config, onChange }: Props) {
           </label>
         </div>
         <label className="field">
-          URL
+          {t("settings.url")}
           <input
             type="text"
             value={cmUrl}
-            placeholder="https://huggingface.co/…/resolve/main/modèle.gguf"
+            placeholder={t("settings.urlPh")}
             onChange={(e) => setCmUrl(e.target.value)}
           />
         </label>
@@ -575,7 +560,7 @@ export default function SettingsPage({ config, onChange }: Props) {
             </span>
             <span className="dl-pct">{dlLabel}</span>
             <button className="btn" onClick={doCancelCustom}>
-              Annuler
+              {t("common.cancel")}
             </button>
           </span>
         ) : (
@@ -584,19 +569,21 @@ export default function SettingsPage({ config, onChange }: Props) {
             disabled={busy || !cmId.trim() || !cmName.trim() || !cmUrl.trim()}
             onClick={downloadCustom}
           >
-            {cmBusy ? "Téléchargement…" : "Télécharger et enregistrer"}
+            {cmBusy
+              ? t("settings.downloading")
+              : t("settings.dlAndSave")}
           </button>
         )}
       </section>
       {toDelete && (
         <ConfirmDialog
-          title="Supprimer le modèle"
-          message={`Supprimer « ${toDelete.name} » de models/ ?`}
+          title={t("settings.deleteModel")}
+          message={t("settings.deleteModelMsg", { name: toDelete.name })}
           onConfirm={confirmDelete}
           onCancel={() => setToDelete(null)}
         />
       )}
-      {saved && <p className="muted">Enregistré ✓</p>}
+      {saved && <p className="muted">{t("common.saved")}</p>}
     </div>
   );
 }

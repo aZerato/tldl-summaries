@@ -770,7 +770,9 @@ fn run_resummarize_e2e() {
 
     let ctx = "Résume en 3 phrases maximum, sans listes.";
     let mut last_step = String::new();
-    let out = pipeline::re_summary(&tr, &llm, 0.3, &ctx, n_gpu_layers, None, &mut |p| {
+    // Langue « auto » : comportement d'origine (F20) — résumé dans la langue
+    // de la transcription.
+    let out = pipeline::re_summary(&tr, &llm, 0.3, &ctx, "auto", n_gpu_layers, None, &mut |p| {
         if p.step != last_step {
             last_step = p.step.clone();
             println!("  [étape] {}", p.step);
@@ -1333,7 +1335,7 @@ fn run_llm_e2e() {
     };
 
     let mut last = (0u32, 0u32);
-    let summary = match llm::summarize(&tr, &cfg, ctx, 0, &mut |n, max| last = (n, max)) {
+    let summary = match llm::summarize(&tr, &cfg, ctx, "auto", 0, &mut |n, max| last = (n, max)) {
         Ok(md) => md,
         Err(e) => {
             eprintln!("ÉCHEC E2E llm : {e}");
@@ -1406,7 +1408,7 @@ fn run_llm_remote_e2e() {
     };
     // Le provider voit le **même** prompt que le LLM local (`build_prompt`) —
     // le serveur vérifie le texte intégral.
-    let prompt = llm::build_prompt(&tr, "");
+    let prompt = llm::build_prompt(&tr, "", "auto");
 
     let listener = match std::net::TcpListener::bind("127.0.0.1:0") {
         Ok(l) => l,
@@ -1500,7 +1502,7 @@ fn run_llm_remote_e2e() {
     };
     let mut last = (0u32, 0u32);
     let summary =
-        match llm::summarize(&tr, &cfg, "", 0, &mut |n, max| last = (n, max)) {
+        match llm::summarize(&tr, &cfg, "", "auto", 0, &mut |n, max| last = (n, max)) {
             Ok(md) => md,
             Err(e) => {
                 eprintln!("ÉCHEC E2E llm-remote : {e}");
@@ -1734,6 +1736,7 @@ fn run_bench_e2e() {
             &llm_model,
             0.3,
             "",
+            "auto",
             n_gpu_layers,
             // F17 : LLM local pour l'E2E bench.
             None,

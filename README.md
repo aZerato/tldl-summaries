@@ -98,5 +98,8 @@ Post-MVP : MVP (F1 → F6 + F11) fait, puis F1/F10/F13/F14/F15/F16/F19
 - **Modèles** : catalogue local + téléchargement Hugging Face opt-in (F11)
 - **GPU** (F10) : build CUDA/Metal/Vulkan via `TLDL_GPU` (défaut CPU),
   détection des devices, bascule CPU si GPU absent
+- **Multilingue** (F20) : interface FR/EN + langue du résumé — un seul
+  champ `config.language` (auto / fr / en) pilote l'interface, le bias
+  ASR et le prompt de résumé (auto → interface FR par défaut)
 
 Voir [docs/features.md](docs/features.md) pour l'état par feature.

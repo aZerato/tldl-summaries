@@ -1,6 +1,6 @@
 # Fonctionnalités
 
-**MVP = F1 → F6 + F11** — fait. Post-MVP : F7 → F19.
+**MVP = F1 → F6 + F11** — fait. Post-MVP : F7 → F20.
 
 Statuts : ✅ fait · 🔧 en cours · 📋 à faire · ⏳ à valider · 💡 idée
 
@@ -558,3 +558,48 @@ d'un dossier vers un autre.
 - **Statut** : code en place (storage + test `roundtrip_folders` +
   commandes + UI + E2E `tldl-e2e folders`) ; frontend vert ; validé
   dans l'app (confirmé par l'utilisateur).
+
+### F20 — Multilingue (FR/EN) : interface + langue de traitement ⏳
+
+**Une seule notion de langue** : `config.language` (auto / fr / en)
+pilote tout — le **bias ASR** (F3), le **prompt de résumé** (F4) et la
+**langue de l'interface**. Pas de second champ ajouté.
+
+- **Interface (frontend)** : tables de chaînes FR/EN **sans lib i18n**
+  (`src/i18n.ts`) — une fonction `t(key, vars?)` (tokens d'interpolation
+  `{nom}`) + contexte React minimal (`I18nContext`) ; `App` déduit la
+  langue d'interface de `config.language` (**`auto` → FR** — FR par
+  défaut ; `en` → EN) et l'injecte, les pages/composants consomment via
+  `useT()` ; l'attribut `<html lang>` suit la langue courante.
+- **Premier lancement** : la langue par défaut est **celle du système** —
+  le webview lit `navigator.language` (« fr-FR », « en-US »…) → `fr` /
+  `en`, sinon `auto` inchangé (interface FR) ; persistée à la config.
+  One-shot : marqueur dans le localStorage du webview + seulement si
+  `language` est encore à `auto` (l'utilisateur ne l'a pas modifiée).
+- **Contexte par défaut consigné vide** (F15/F16) : quand aucun contexte
+  n'est choisi, `records.context_name` est **vide** — le libellé
+  « contexte par défaut » / « default context » est traduit par l'UI, pas
+  figé en FR dans la donnée ; les enregistrements antérieurs (libellé FR
+  figé dans `context_name`) sont **normalisés à l'affichage**
+  (`isDefaultContext`) — traduits comme le contexte par défaut (idem
+  l'export JSON : contexte vide pour le par défaut).
+- **Prompt de résumé (backend)** : `llm::build_prompt` prend
+  `language: &str` (architecture §5.1) — le prompt est écrit **dans la
+  langue cible** (pas de mélange FR/EN) :
+  - `fr` : prompt FR + « produis le résumé en français » ;
+  - `en` : prompt entièrement EN (sections Summary / Key points /
+    Decisions / Upcoming actions) + « produce the summary in English » ;
+  - `auto` (et codes inconnus) : prompt FR + « reste dans la langue de la
+    transcription » — comportement d'avant F20, inchangé.
+  Implémentation : `FR_PROMPTS` / `EN_PROMPTS` (`&'static Prompts`) +
+  `rules(language)` pour la langue de sortie.
+- **Re-résumé (F16)** : `re_summarize` **lit `language` dans la config**
+  (auparavant omis) → `pipeline::re_summary` → `llm::summarize` — un
+  re-résumé suit la langue sélectionnée au moment du re-résumé.
+- **ASR inchangé** : même sémantique d'origine — `config.language` →
+  `AsrConfig.language` → shim C (`tldl_whisper_transcribe_s16`), chaîne
+  vide = auto ; déjà validé E2E (`TLDL_E2E_LANG`).
+- **Statut** : code en place (backend `llm`/`pipeline`/`commands` + 4
+  tests unitaires du prompt par langue ; frontend `src/i18n.ts` + toutes
+  les pages) ; `cargo test --lib` 38/38 ; frontend `tsc` + `vite` vert ;
+  à valider dans l'app (interface EN + résumé en anglais).

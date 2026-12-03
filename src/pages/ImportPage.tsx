@@ -14,6 +14,7 @@ import {
   toOutput,
 } from "../api/tauri";
 import Progress from "../components/Progress";
+import { isDefaultContext, useT, type T } from "../i18n";
 import type {
   AppConfig,
   HistoryRecord,
@@ -40,6 +41,8 @@ export default function ImportPage({
   onGoContexts,
   onOpenExisting,
 }: Props) {
+  const t = useT();
+  const formatDuration = makeFormatDuration(t);
   const [path, setPath] = useState<string | null>(null);
   const [info, setInfo] = useState<MediaInfo | null>(null);
   const [busy, setBusy] = useState(false);
@@ -144,7 +147,10 @@ export default function ImportPage({
     if (!isSupportedExt(p)) {
       const e = extOf(p);
       setError(
-        `Format non pris en charge${e ? ` (${e})` : ""}. Formats acceptés : ${SUPPORTED_EXT.join(", ")}.`,
+        t("import.errorUnsupported", {
+          ext: e ? ` (${e})` : "",
+          list: SUPPORTED_EXT.join(", "),
+        }),
       );
       return;
     }
@@ -164,11 +170,11 @@ export default function ImportPage({
       directory: false,
       filters: [
         {
-          name: "Audio",
+          name: t("import.filterAudio"),
           extensions: ["wav", "mp3", "m4a", "flac", "ogg", "opus"],
         },
         {
-          name: "Vidéo",
+          name: t("import.filterVideo"),
           extensions: ["mp4", "mov", "mkv", "webm", "avi"],
         },
       ],
@@ -259,13 +265,11 @@ export default function ImportPage({
   return (
     <div className="page">
       <div className={dragging ? "drop over" : "drop"}>
-        <p className="drop-title">Glissez un fichier audio ou vidéo ici</p>
-        <p className="muted">
-          wav · mp3 · m4a · flac · ogg · opus — mp4 · mov · mkv · webm · avi
-        </p>
+        <p className="drop-title">{t("import.dropTitle")}</p>
+        <p className="muted">{t("import.dropFormats")}</p>
         <div className="row" style={{ justifyContent: "center" }}>
           <button className="btn" onClick={choose}>
-            Choisir un fichier…
+            {t("import.choose")}
           </button>
         </div>
       </div>
@@ -279,10 +283,10 @@ export default function ImportPage({
             {info
               ? `${info.format} · ${formatDuration(
                   info.durationSecs,
-                )}${info.hasVideo ? " · vidéo (convertie en audio)" : ""}`
+                )}${info.hasVideo ? ` · ${t("import.videoNote")}` : ""}`
               : isSupportedExt(path)
-                ? "lecture du fichier…"
-                : "format non pris en charge"}
+                ? t("import.reading")
+                : t("import.unsupported")}
           </div>
         </div>
       )}
@@ -292,11 +296,11 @@ export default function ImportPage({
           (ASR + LLM ne voient que la section) ; défaut = fichier complet. */}
       {info !== null && path !== null && (
         <div className="file-card section-card">
-          <div className="file-name">Pré-écoute</div>
+          <div className="file-name">{t("import.preview")}</div>
           <audio className="player" controls src={convertFileSrc(path)} />
           <div className="row">
             <label className="field" style={{ flex: 1, margin: 0 }}>
-              Début
+              {t("import.start")}
               <input
                 type="range"
                 min={0}
@@ -311,7 +315,7 @@ export default function ImportPage({
               />
             </label>
             <label className="field" style={{ flex: 1, margin: 0 }}>
-              Fin
+              {t("import.end")}
               <input
                 type="range"
                 min={0}
@@ -328,13 +332,14 @@ export default function ImportPage({
           </div>
           <div className="row">
             <span className="muted">
-              Section : {fmtTime(secStart ?? 0)} →{" "}
-              {fmtTime(secEnd ?? info.durationSecs)} (
-              {Math.max(
-                0,
-                (secEnd ?? info.durationSecs) - (secStart ?? 0),
-              ).toFixed(1)}{" "}
-              s traitées)
+              {t("import.section", {
+                a: fmtTime(secStart ?? 0),
+                b: fmtTime(secEnd ?? info.durationSecs),
+                d: Math.max(
+                  0,
+                  (secEnd ?? info.durationSecs) - (secStart ?? 0),
+                ).toFixed(1),
+              })}
             </span>
             <button
               className="btn"
@@ -344,7 +349,7 @@ export default function ImportPage({
                 setSecEnd(null);
               }}
             >
-              Tout le fichier
+              {t("import.wholeFile")}
             </button>
           </div>
         </div>
@@ -354,20 +359,21 @@ export default function ImportPage({
       {existing !== null && existing.length > 0 && (
         <div className="file-card">
           <div className="file-name">
-            Ce fichier a déjà été analysé
-            {existing.length > 1 ? ` (${existing.length} résultats)` : ""}
+            {t("import.existingTitle")}
+            {existing.length > 1
+              ? ` ${t("import.existingResults", { n: existing.length })}`
+              : ""}
           </div>
           <div className="muted">
-            Plus récent :{" "}
+            {t("import.existingLatest")}{" "}
             {new Date(existing[0].created * 1000).toLocaleString()} · ASR{" "}
             {existing[0].asrModel} · LLM {existing[0].llmModel}
-            {existing[0].contextName ? ` · ${existing[0].contextName}` : ""}
+            {isDefaultContext(existing[0].contextName)
+              ? ` · ${t("common.defaultContext")}`
+              : ` · ${existing[0].contextName}`}
           </div>
           {forced ? (
-            <div className="muted">
-              Nouvelle analyse forcée — transcription + résumé recalculés ;
-              les résultats existants restent dans l'historique.
-            </div>
+            <div className="muted">{t("import.forced")}</div>
           ) : (
             <>
               <div className="row" style={{ flexWrap: "wrap" }}>
@@ -376,22 +382,22 @@ export default function ImportPage({
                   disabled={busy}
                   onClick={resume}
                 >
-                  {busy ? "En cours…" : "Résumer à nouveau sans re-transcrire"}
+                  {busy
+                    ? t("import.running")
+                    : t("import.resumeNoAsr")}
                 </button>
                 <button
                   className="btn"
                   onClick={() => onOpenExisting(existing[0])}
                 >
-                  Ouvrir le résultat existant
+                  {t("import.openExisting")}
                 </button>
                 <button className="btn" onClick={() => setForced(true)}>
-                  Forcer une nouvelle analyse
+                  {t("import.force")}
                 </button>
               </div>
               <div className="muted" style={{ marginTop: 8 }}>
-                Le résumé seul est recalculé (LLM) avec le contexte choisi
-                ci-dessous ; la transcription stockée est réutilisée, pas de
-                re-transcription.
+                {t("import.existingNote")}
               </div>
             </>
           )}
@@ -402,9 +408,11 @@ export default function ImportPage({
 
       {/* F15 : choix du contexte de prompt avant la synthèse. */}
       <div className="file-card">
-        <div className="row" style={{ marginTop: 0 }}>
+        {/* Le bouton est aligné sur le bas de la ligne (au niveau du
+            sélecteur, pas du libellé au-dessus). */}
+        <div className="row" style={{ marginTop: 0, alignItems: "flex-end" }}>
           <label className="field" style={{ margin: 0, flex: 1 }}>
-            Contexte de résumé
+            {t("import.contextLabel")}
             <select
               value={contextId === null ? -1 : contextId}
               onChange={(e) => {
@@ -412,7 +420,7 @@ export default function ImportPage({
                 setContextId(v < 0 ? null : v);
               }}
             >
-              <option value={-1}>Contexte par défaut (rencontre)</option>
+              <option value={-1}>{t("import.contextDefault")}</option>
               {contexts.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.isFavorite ? "★ " : ""}
@@ -422,27 +430,27 @@ export default function ImportPage({
             </select>
           </label>
           <button className="btn" onClick={() => setCreating(!creating)}>
-            {creating ? "Fermer la création" : "Créer un contexte"}
+            {creating ? t("import.contextClose") : t("import.contextCreate")}
           </button>
         </div>
         {creating && (
           <div className="row">
             <label className="field" style={{ margin: 0 }}>
-              Nom
+              {t("import.name")}
               <input
                 type="text"
                 value={newName}
                 onChange={(e) => setNewName(e.target.value)}
-                placeholder="ex. Rapport de contrôle qualité"
+                placeholder={t("import.namePh")}
               />
             </label>
             <label className="field" style={{ margin: 0, flex: 1 }}>
-              Instructions
+              {t("import.instructions")}
               <textarea
                 rows={3}
                 value={newInstructions}
                 onChange={(e) => setNewInstructions(e.target.value)}
-                placeholder="Instructions pour le résumé — la transcription reste identique"
+                placeholder={t("import.instructionsPh")}
               />
             </label>
           </div>
@@ -454,26 +462,28 @@ export default function ImportPage({
               disabled={!newName.trim() || creatingBusy}
               onClick={createAndUse}
             >
-              Créer et utiliser
+              {t("import.contextCreateAndUse")}
             </button>
             <button className="btn" onClick={onGoContexts}>
-              Gérer les contextes
+              {t("import.contextManage")}
             </button>
           </div>
         )}
         {!creating && (
           <div className="muted">
             {selectedContext
-              ? `« ${selectedContext.name} » — ${selectedContext.instructions || "contexte par défaut"}`
-              : "Aucun contexte : le prompt « rencontre » (Synthèse / Points clés / Décisions / Actions) est utilisé."}
+              ? t("import.contextSelected", {
+                  name: selectedContext.name,
+                  desc:
+                    selectedContext.instructions ||
+                    t("common.defaultContext"),
+                })
+              : t("import.contextNone")}
             {"  "}
             <button className="link" onClick={onGoContexts}>
-              Gérer les contextes
+              {t("import.contextManage")}
             </button>
-            <div>
-              Le contexte n'agit que sur le **résumé** (LLM) — la
-              transcription reste fidèle à l'audio.
-            </div>
+            <div>{t("import.contextNote")}</div>
           </div>
         )}
       </div>
@@ -484,12 +494,12 @@ export default function ImportPage({
          *  activée en Configuration. */}
         {config?.diarize && (
           <label className="field" style={{ margin: 0 }}>
-            Intervenants
+            {t("import.speakers")}
             <select
               value={diarSpeakers}
               onChange={(e) => setDiarSpeakers(Number(e.target.value))}
             >
-              <option value={0}>auto (détecté)</option>
+              <option value={0}>{t("import.speakersAuto")}</option>
               <option value={1}>1</option>
               <option value={2}>2</option>
               <option value={3}>3</option>
@@ -511,15 +521,12 @@ export default function ImportPage({
           }
           onClick={run}
         >
-          {busy ? "Synthèse en cours…" : "Lancer la synthèse"}
+          {busy ? t("import.runningRun") : t("import.run")}
         </button>
       </div>
 
       {error && <div className="error">{error}</div>}
-      <p className="muted hint">
-        Premier lancement : les modèles ASR/LLM doivent être en place
-        (page « Configuration »).
-      </p>
+      <p className="muted hint">{t("import.hint")}</p>
     </div>
   );
 }
@@ -548,10 +555,16 @@ function isSupportedExt(p: string): boolean {
   return e !== "" && SUPPORTED_EXT.includes(e);
 }
 
-function formatDuration(secs: number): string {
-  const m = Math.floor(secs / 60);
-  const s = Math.round(secs % 60);
-  return m > 0 ? `${m} min ${s.toString().padStart(2, "0")} s` : `${s} s`;
+// Durée « X min Y s » / « Y s » — traduite (F20) ; `t` = la fonction de
+// la page courante.
+function makeFormatDuration(t: T) {
+  return (secs: number): string => {
+    const m = Math.floor(secs / 60);
+    const s = Math.round(secs % 60);
+    return m > 0
+      ? t("common.minSecs", { m, s: s.toString().padStart(2, "0") })
+      : t("common.secs", { s });
+  };
 }
 
 function fmtTime(secs: number): string {

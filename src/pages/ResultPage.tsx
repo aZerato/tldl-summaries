@@ -6,6 +6,7 @@ import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import ConfirmDialog from "../components/ConfirmDialog";
 import Progress from "../components/Progress";
 import SegmentList from "../components/SegmentList";
+import { isDefaultContext, useT } from "../i18n";
 import {
   convertFileSrc,
   deleteHistory,
@@ -64,6 +65,7 @@ export default function ResultPage({
   resultMeta,
   onShown,
 }: Props) {
+  const t = useT();
   // Pas de résumé ? On ouvre directement la transcription.
   const [tab, setTab] = useState<"resume" | "transcription">(
     result.summaryMarkdown ? "resume" : "transcription"
@@ -257,7 +259,10 @@ export default function ResultPage({
           transcription: tr,
           summary: result.summaryMarkdown,
           summaryError: result.summaryError,
-          context: resultMeta?.contextName ?? "",
+          context:
+            resultMeta && !isDefaultContext(resultMeta.contextName)
+              ? resultMeta.contextName
+              : "",
           asrModel: result.asrModel,
           llmModel: result.llmModel,
           device: result.device,
@@ -274,21 +279,21 @@ export default function ResultPage({
   const exportOptions: { value: string; label: string; disabled?: boolean }[] =
     tab === "transcription"
       ? [
-          { value: "tr-txt", label: "Transcription .txt" },
-          { value: "tr-md", label: "Transcription .md" },
+          { value: "tr-txt", label: t("result.exportTrTxt") },
+          { value: "tr-md", label: t("result.exportTrMd") },
           {
             value: "tr-srt",
-            label: `Transcription .srt${
-              segments.length === 0 ? " (indisponible)" : ""
+            label: `${t("result.exportTrSrt")}${
+              segments.length === 0 ? t("result.exportUnavailable") : ""
             }`,
             disabled: segments.length === 0,
           },
         ]
       : [
-          { value: "su-md", label: "Résumé .md" },
-          { value: "su-txt", label: "Résumé .txt" },
+          { value: "su-md", label: t("result.exportSuMd") },
+          { value: "su-txt", label: t("result.exportSuTxt") },
         ];
-  exportOptions.push({ value: "pkg", label: "Package complet .json" });
+  exportOptions.push({ value: "pkg", label: t("result.exportPkg") });
 
   const EXPORT_EXT: Record<string, string> = {
     "tr-txt": ".txt",
@@ -303,9 +308,7 @@ export default function ResultPage({
     setExportError(null);
     const content = exportContent(fmt);
     if (content === null) {
-      setExportError(
-        "Export SRT indisponible — cet enregistrement ne porte pas de segments (ligne antérieure à la migration).",
-      );
+      setExportError(t("result.exportSrtErr"));
       setExportFormat("");
       return;
     }
@@ -416,30 +419,30 @@ export default function ResultPage({
             className={tab === "resume" ? "tab active" : "tab"}
             onClick={() => setTab("resume")}
           >
-            Résumé
+            {t("result.tabSummary")}
           </button>
           <button
             className={tab === "transcription" ? "tab active" : "tab"}
             onClick={() => setTab("transcription")}
           >
-            Transcription
+            {t("result.tabTranscription")}
           </button>
         </div>
         {/* F8 : export — sélecteur par onglet + package JSON complet ;
             le dialog d'enregistrement natif porte la destination. */}
         <div className="row" style={{ marginTop: 0 }}>
           <button className="btn" onClick={copy}>
-            {copied ? "Copié ✓" : "Copier"}
+            {copied ? t("common.copied") : t("common.copy")}
           </button>
           <select
             className="export-pick"
-            aria-label="Exporter"
+            aria-label={t("result.exportPick")}
             value={exportFormat}
             disabled={!isTauri}
             onChange={(e) => doExport(e.target.value)}
           >
             <option value="" disabled>
-              Exporter…
+              {t("result.exportPick")}
             </option>
             {exportOptions.map((o) => (
               <option key={o.value} value={o.value} disabled={o.disabled}>
@@ -447,7 +450,7 @@ export default function ResultPage({
               </option>
             ))}
           </select>
-          {exported && <span className="muted">Enregistré ✓</span>}
+          {exported && <span className="muted">{t("common.saved")}</span>}
         </div>
       </div>
       {exportError && <div className="error">{exportError}</div>}
@@ -455,10 +458,7 @@ export default function ResultPage({
       {/* F13 : média source. Le fichier intermédiaire WAV a été effacé en
           fin de pipeline — on lit le fichier d'origine, pas la conversion. */}
       {mediaMissing ? (
-        <p className="muted player-note">
-          Média source indisponible (fichier déplacé ou supprimé ?) —
-          lecture impossible.
-        </p>
+        <p className="muted player-note">{t("result.playerMissing")}</p>
       ) : (
         <audio
           ref={audioRef}
@@ -480,10 +480,12 @@ export default function ResultPage({
       {recordId !== null && (
         <div className="resum">
           <span className="muted">
-            Relancer le résumé — LLM seul, transcription conservée
+            {t("result.resumeIntro")}
             {resultMeta
-              ? ` · contexte actuel : ${
-                  resultMeta.contextName || "par défaut"
+              ? ` · ${t("result.resumeCurrentCtx")}${
+                  isDefaultContext(resultMeta.contextName)
+                    ? t("common.defaultContext")
+                    : resultMeta.contextName
                 }`
               : ""}
           </span>
@@ -494,7 +496,7 @@ export default function ResultPage({
               setContextId(v < 0 ? null : v);
             }}
           >
-            <option value={-1}>Contexte par défaut (rencontre)</option>
+            <option value={-1}>{t("import.contextDefault")}</option>
             {contexts.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.isFavorite ? "★ " : ""}
@@ -507,7 +509,9 @@ export default function ResultPage({
             disabled={resuming}
             onClick={resume}
           >
-            {resuming ? "Résumé en cours…" : "Relancer le résumé"}
+            {resuming
+              ? t("result.resumeRunning")
+              : t("result.resumeButton")}
           </button>
         </div>
       )}
@@ -518,7 +522,7 @@ export default function ResultPage({
           la page Historique. */}
       {recordId !== null && summaries !== null && (
         <div className="row">
-          <span className="muted">Rangement</span>
+          <span className="muted">{t("result.filing")}</span>
           <select
             className="folder-pick"
             value={
@@ -533,7 +537,7 @@ export default function ResultPage({
               void fileRecord(v === "" ? null : Number(v));
             }}
           >
-            <option value="">Sans dossier</option>
+            <option value="">{t("common.noneFolder")}</option>
             {folders.map((f) => (
               <option key={f.id} value={f.id}>
                 {f.name}
@@ -548,7 +552,7 @@ export default function ResultPage({
           <pre className="markdown">{result.summaryMarkdown}</pre>
         ) : (
           <p className="muted">
-            {result.summaryError ?? "Résumé indisponible."}
+            {result.summaryError ?? t("result.summaryUnavailable")}
           </p>
         )
       ) : (
@@ -571,7 +575,7 @@ export default function ResultPage({
       {summaries !== null && summaries.length > 0 && (
         <>
           <h3 className="summ-title">
-            Résumés de ce fichier ({summaries.length})
+            {t("result.summariesTitle", { n: summaries.length })}
           </h3>
           <div className="history-list">
             {summaries.map((r) => (
@@ -595,11 +599,13 @@ export default function ResultPage({
               >
                 <div className="row" style={{ marginTop: 0 }}>
                   <span className="history-file">
-                    {r.contextName
-                      ? `« ${r.contextName} »`
-                      : "Contexte par défaut"}
+                    {isDefaultContext(r.contextName)
+                      ? t("common.defaultContext")
+                      : `« ${r.contextName} »`}
                   </span>
-                  {r.id === recordId && <span className="badge">affiché</span>}
+                  {r.id === recordId && (
+                    <span className="badge">{t("result.badgeCurrent")}</span>
+                  )}
                   <span
                     className="muted"
                     style={{ marginLeft: "auto" }}
@@ -615,7 +621,7 @@ export default function ResultPage({
                       removeSummary(r);
                     }}
                   >
-                    Supprimer
+                    {t("common.delete")}
                   </button>
                 </div>
                 <span className="history-excerpt">
@@ -638,28 +644,39 @@ export default function ResultPage({
       <div className="muted">
         {resultMeta && (
           <>
-            Résumé :{" "}
-            {resultMeta.contextName ? `« ${resultMeta.contextName} »` : "contexte par défaut"}
+            {t("result.metaPrefix")}
+            {isDefaultContext(resultMeta.contextName)
+              ? t("common.defaultContext")
+              : `« ${resultMeta.contextName} »`}
             {" · "}{fmtDate(resultMeta.created)} ·{" "}
           </>
         )}
-        ASR : {result.asrModel} · LLM : {result.llmModel} · Device :{" "}
-        {result.device} · {Math.round(result.durationSecs)} s de média ·{" "}
+        {t("result.metaModels", {
+          asr: result.asrModel,
+          llm: result.llmModel,
+          device: result.device,
+        })}{" "}
+        {t("result.metaMedia", { n: Math.round(result.durationSecs) })} ·{" "}
         {result.sectionStart > 0 || result.sectionEnd < result.durationSecs ? (
-          <span title="Section traitée — les segments sont décalés du début de section pour rester alignés sur le fichier source">
-            section {fmtTime(result.sectionStart)} → {fmtTime(result.sectionEnd)}
+          <span title={t("result.metaSectionTitle")}>
+            {t("result.metaSection", {
+              a: fmtTime(result.sectionStart),
+              b: fmtTime(result.sectionEnd),
+            })}
           </span>
         ) : (
-          "fichier complet"
+          t("result.metaWhole")
         )}
       </div>
 
       {toDelete && (
         <ConfirmDialog
-          title="Supprimer le résumé"
-          message={`Supprimer le résumé « ${
-            toDelete.contextName || "contexte par défaut"
-          } » ?`}
+          title={t("result.deleteTitle")}
+          message={t("result.deleteMsg", {
+            name: isDefaultContext(toDelete.contextName)
+              ? t("common.defaultContext")
+              : toDelete.contextName,
+          })}
           onConfirm={doDeleteSummary}
           onCancel={() => setToDelete(null)}
         />

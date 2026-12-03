@@ -1,11 +1,12 @@
 import { useEffect } from "react";
+import { useT } from "../i18n";
 
 interface Props {
   /** Titre de la boîte (ex. « Supprimer de l'historique »). */
   title: string;
   /** Ce qui va être supprimé. */
   message: string;
-  /** Libellé du bouton de confirmation (défaut « Supprimer »). */
+  /** Libellé du bouton de confirmation (défaut « Supprimer » / « Delete »). */
   confirmLabel?: string;
   /** Exécute la suppression (la boîte est fermée par l'appelant). */
   onConfirm: () => void;
@@ -20,10 +21,11 @@ interface Props {
 export default function ConfirmDialog({
   title,
   message,
-  confirmLabel = "Supprimer",
+  confirmLabel,
   onConfirm,
   onCancel,
 }: Props) {
+  const t = useT();
   // Échap = Annuler.
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
@@ -48,10 +50,10 @@ export default function ConfirmDialog({
         <p>{message}</p>
         <div className="row">
           <button className="btn" autoFocus onClick={onCancel}>
-            Annuler
+            {t("common.cancel")}
           </button>
           <button className="btn danger" onClick={onConfirm}>
-            {confirmLabel}
+            {confirmLabel ?? t("common.delete")}
           </button>
         </div>
       </div>

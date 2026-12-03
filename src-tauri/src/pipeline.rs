@@ -210,7 +210,7 @@ fn run_inner(
                 max_tokens: 1024,
                 provider: Some(p.clone()),
             };
-            let r = llm::summarize(&tr, &cfg, &opts.context_instructions, opts.n_gpu_layers, &mut |pos, max| {
+            let r = llm::summarize(&tr, &cfg, &opts.context_instructions, &opts.language, opts.n_gpu_layers, &mut |pos, max| {
                 progress(&Progress {
                     step: "llm".into(),
                     position: pos as f64,
@@ -245,7 +245,7 @@ fn run_inner(
                     max_tokens: 1024,
                     provider: None,
                 };
-                let r = llm::summarize(&tr, &cfg, &opts.context_instructions, opts.n_gpu_layers, &mut |pos, max| {
+                let r = llm::summarize(&tr, &cfg, &opts.context_instructions, &opts.language, opts.n_gpu_layers, &mut |pos, max| {
                     progress(&Progress {
                         step: "llm".into(),
                         position: pos as f64,
@@ -358,7 +358,9 @@ fn run_diarization(
 /// pas de sonde, pas de conversion, pas d'ASR).
 ///
 /// `context_instructions` : contexte de prompt (F15) — n'agit que sur le
-/// résumé, jamais sur la transcription. `n_gpu_layers` : offload GPU (F10).
+/// résumé, jamais sur la transcription. `language` : auto / fr / en —
+/// pilote le prompt de résumé (F20), comme dans `run`. `n_gpu_layers` :
+/// offload GPU (F10).
 /// `progress` : reçoit les étapes « llm » puis « done » (même protocole que
 /// `run` — la barre de progression de l'import s'en sert).
 pub fn re_summary(
@@ -366,6 +368,7 @@ pub fn re_summary(
     llm_model: &str,
     temperature: f32,
     context_instructions: &str,
+    language: &str,
     n_gpu_layers: i32,
     // F17 : provider LLM distant — `None` = LLM local (llama.cpp).
     llm_provider: Option<&LlmProvider>,
@@ -393,6 +396,7 @@ pub fn re_summary(
         transcription,
         &cfg,
         context_instructions,
+        language,
         n_gpu_layers,
         &mut |pos, max| {
             progress(&Progress {

@@ -11,7 +11,7 @@ garantie.
 > fonctionnalité arrêtée, les documents sont mis à jour. Les choix majeurs
 > sont tracés en ADR avec un statut.
 
-_Dernière mise à jour : 01/12/2026_
+_Dernière mise à jour : 03/12/2026_
 
 ## Index
 
@@ -45,7 +45,9 @@ _Dernière mise à jour : 01/12/2026_
   limite modèle/données, models.md §7), **F8** (export)
 - **En code (à valider dans l'app)** : **F17** (LLM distant — provider
   OpenAI-compatible, opt-in « à ses risques ») + **F18** (modèle hors
-  catalogue via URL) — « Mode avancé » de la page Configuration
+  catalogue via URL) — « Mode avancé » de la page Configuration,
+  **F20** (multilingue FR/EN — `config.language` pilote l'interface, le
+  bias ASR et le prompt de résumé ; auto → interface FR par défaut)
 - **À faire** : F12 — autres modèles ASR (F11 opt-in)
 - **Choix arrêtés** : Tauri 2 + Rust · whisper.cpp · **llama.cpp intégré**
   (processus unique, 100 % portable) · FFmpeg embarqué · cible machine
@@ -57,6 +59,7 @@ _Dernière mise à jour : 01/12/2026_
 - **UI** : refonte visuelle du 19/11/2026 — fond sombre quasi inchangé,
   accent orange unique (`src/index.css`)
 - **Prochaine étape** : validation dans l'app de F17/F18 (mode avancé)
-  ; build macOS Apple Silicon (C2) **en pause** — le code est prêt, la
-  build doit se faire sur un Mac (pas de Mac dispo pour l'instant) ;
-  optionnel : autres modèles ASR (F11) pour compléter models.md
+  et F20 (multilingue) ; build macOS Apple Silicon (C2) **en pause** — le
+  code est prêt, la build doit se faire sur un Mac (pas de Mac dispo
+  pour l'instant) ; optionnel : autres modèles ASR (F11) pour compléter
+  models.md

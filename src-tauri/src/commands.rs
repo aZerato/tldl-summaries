@@ -40,7 +40,9 @@ pub async fn run_pipeline(
 ) -> Result<pipeline::PipelineOutput, String> {
     // F15 : résolution du contexte (nom pour la consignation, instructions
     // pour le prompt **LLM — le résumé**, jamais la transcription) avant le
-    // pipeline.
+    // pipeline. F20 : le contexte par défaut (aucun) est consigné **vide** —
+    // c'est l'UI qui le traduit (« contexte par défaut » / « default
+    // context »), pas un libellé FR figé dans la donnée.
     let (context_instructions, context_name) = match context_id {
         Some(id) => {
             let c = state
@@ -51,7 +53,7 @@ pub async fn run_pipeline(
                 .map_err(|e| format!("contexte : {e}"))?;
             (c.instructions, c.name)
         }
-        None => (String::new(), "Contexte par défaut".to_string()),
+        None => (String::new(), String::new()),
     };
     // F9 : le on/off se lit dans la config courante (comme le GPU — pas un
     // argument de commande) ; le nombre d'intervenants est un argument de
@@ -174,7 +176,8 @@ pub async fn re_summarize(
         .map_err(|e| format!("historique : {e}"))?;
     let transcription = transcription_from_record(&rec)?;
     // F15 : contexte (nom pour la consignation, instructions pour le prompt
-    // LLM — le résumé, jamais la transcription).
+    // LLM — le résumé, jamais la transcription). F20 : contexte par défaut
+    // (aucun) consigné vide — traduit par l'UI, pas de libellé FR en donnée.
     let (context_instructions, context_name) = match context_id {
         Some(cid) => {
             let c = state
@@ -185,13 +188,14 @@ pub async fn re_summarize(
                 .map_err(|e| format!("contexte : {e}"))?;
             (c.instructions, c.name)
         }
-        None => (String::new(), "Contexte par défaut".to_string()),
+        None => (String::new(), String::new()),
     };
-    // Modèle/temperature/device : ceux de la config courante (F10 : bascule
-    // CPU si le GPU demandé est absent).
-    let (llm_model, temperature, use_gpu) = {
+    // Modèle/temperature/langue/device : ceux de la config courante (F10 :
+    // bascule CPU si le GPU demandé est absent) — F20 : la langue pilote le
+    // prompt de résumé comme dans le pipeline.
+    let (llm_model, temperature, language, use_gpu) = {
         let c = state.config.lock().unwrap();
-        (c.llm_model.clone(), c.temperature, c.use_gpu)
+        (c.llm_model.clone(), c.temperature, c.language.clone(), c.use_gpu)
     };
     // F17 : provider LLM distant (config courante) — `None` = LLM local.
     let llm_provider = state.config.lock().unwrap().llm_provider.clone();
@@ -201,12 +205,14 @@ pub async fn re_summarize(
     let n_gpu_layers = dev.n_gpu_layers;
     let device_name = dev.name.clone();
     let llm_model_run = llm_model.clone();
+    let language_run = language.clone();
     let res = tauri::async_runtime::spawn_blocking(move || {
         pipeline::re_summary(
             &transcription,
             &llm_model_run,
             temperature,
             &context_instructions,
+            &language_run,
             n_gpu_layers,
             llm_provider.as_ref(),
             &mut |p| {

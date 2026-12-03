@@ -1,3 +1,4 @@
+import { useT } from "../i18n";
 import type { Segment } from "../types";
 
 interface Props {
@@ -19,7 +20,8 @@ export default function SegmentList({
   onSeek,
   activeIndex = -1,
 }: Props) {
-  if (segments.length === 0) return <p className="muted">Aucun segment.</p>;
+  const t = useT();
+  if (segments.length === 0) return <p className="muted">{t("result.segmentsNone")}</p>;
   const interactive = onSeek !== undefined;
   // F9 : une teinte par intervenante (au fil de la transcription).
   const colorOf = new Map<string, string>();
@@ -47,7 +49,7 @@ export default function SegmentList({
           }
           role={interactive ? "button" : undefined}
           tabIndex={interactive ? 0 : undefined}
-          title={interactive ? "Jouer à partir de ce segment" : undefined}
+          title={interactive ? t("result.playFromSegment") : undefined}
           onClick={interactive ? () => onSeek(s.start) : undefined}
           onKeyDown={
             interactive

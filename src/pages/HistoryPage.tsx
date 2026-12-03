@@ -13,6 +13,7 @@ import {
   toOutput,
 } from "../api/tauri";
 import type { Folder, HistoryRecord, PipelineOutput } from "../types";
+import { isDefaultContext, useT, type T } from "../i18n";
 
 interface Props {
   /** F15/F16 : le résultat + l'enregistrement ouvert (re-résumé, résumés
@@ -33,10 +34,14 @@ function fmtDate(epoch: number): string {
   return new Date(epoch * 1000).toLocaleString();
 }
 
-function fmtDur(secs: number): string {
-  const m = Math.floor(secs / 60);
-  const s = Math.round(secs % 60);
-  return m > 0 ? `${m} min ${s} s` : `${s} s`;
+// Durée « X min Y s » / « Y s » — traduite (F20) ; `t` = la fonction de
+// la page courante.
+function makeFmtDur(t: T) {
+  return (secs: number): string => {
+    const m = Math.floor(secs / 60);
+    const s = Math.round(secs % 60);
+    return m > 0 ? t("common.minSecs", { m, s }) : t("common.secs", { s });
+  };
 }
 
 function baseName(p: string): string {
@@ -74,6 +79,8 @@ type Grab =
 
 /** `null` = « Sans dossier » (l'état par défaut du rangement — F19). */
 export default function HistoryPage({ onOpen }: Props) {
+  const t = useT();
+  const fmtDur = makeFmtDur(t);
   const [rows, setRows] = useState<HistoryRecord[] | null>(null);
   const [folders, setFolders] = useState<Folder[] | null>(null);
   // F19 : le dossier « ouvert » (`null` = « Sans dossier »).
@@ -361,42 +368,41 @@ export default function HistoryPage({ onOpen }: Props) {
   const groups = rows === null ? [] : groupByFile(rows);
   const viewName =
     view === null
-      ? "Sans dossier"
-      : folders?.find((f) => f.id === view)?.name ?? "Dossier";
+      ? t("common.noneFolder")
+      : folders?.find((f) => f.id === view)?.name ?? t("common.folder");
 
   // Libellé du ghost, selon la glissée (une ligne ou un groupe entier).
   let ghostLabel = "";
   if (drag !== null) {
     if (drag.kind === "record") {
-      ghostLabel = drag.rec.contextName
-        ? `« ${drag.rec.contextName} »`
-        : "Contexte par défaut";
+      ghostLabel = isDefaultContext(drag.rec.contextName)
+        ? t("common.defaultContext")
+        : `« ${drag.rec.contextName} »`;
     } else {
       const g = groups.find((x) => x.file === drag.file);
       const n = g ? g.rows.length : 1;
-      ghostLabel = `Groupe · ${baseName(drag.file)} (${n} ${n === 1 ? "résumé" : "résumés"})`;
+      ghostLabel = t("history.ghostGroup", {
+        file: baseName(drag.file),
+        n,
+        unit: t(n === 1 ? "common.summary" : "common.summaries"),
+      });
     }
   }
 
   return (
     <div className="page wide">
-      <h2>Historique</h2>
-      <p className="muted">
-        Traitements conservés localement (SQLite), groupés par fichier :
-        même transcription, une ligne par variante de résumé (contexte +
-        date). Glissez une ligne (ou un en-tête de groupe) sur un dossier
-        pour le ranger ; « Sans dossier » le sort.
-      </p>
+      <h2>{t("history.title")}</h2>
+      <p className="muted">{t("history.intro")}</p>
 
       <div className="folders-layout">
         <aside className="folders-panel">
-          <h3>Dossiers</h3>
+          <h3>{t("history.folders")}</h3>
           <div className="row" style={{ marginTop: 0 }}>
             <input
               type="text"
               className="search"
               style={{ flex: 1, minWidth: 0 }}
-              placeholder="Nouveau dossier…"
+              placeholder={t("history.newFolderPh")}
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
               onKeyDown={(e) => {
@@ -404,7 +410,7 @@ export default function HistoryPage({ onOpen }: Props) {
               }}
             />
             <button className="btn primary" onClick={createFolderNow}>
-              Créer
+              {t("history.create")}
             </button>
           </div>
           <div
@@ -420,7 +426,7 @@ export default function HistoryPage({ onOpen }: Props) {
               if (e.key === "Enter") setView(null);
             }}
           >
-            <span className="folder-name">Sans dossier</span>
+            <span className="folder-name">{t("common.noneFolder")}</span>
           </div>
           {folders?.map((f) => (
             <div
@@ -445,20 +451,18 @@ export default function HistoryPage({ onOpen }: Props) {
               </span>
               <button
                 className="btn danger"
-                title="Supprimer le dossier"
+                title={t("history.deleteFolderTitle")}
                 onClick={(e) => {
                   e.stopPropagation();
                   removeFolder(f);
                 }}
               >
-                Suppr.
+                {t("history.deleteFolderBtn")}
               </button>
             </div>
           ))}
           <p className="muted" style={{ fontSize: 11, opacity: 0.85 }}>
-            Glissez une ligne (un résumé) ou un en-tête de groupe (tous les
-            résumés d'un fichier) sur un dossier pour le ranger ;
-            « Sans dossier » pour le sortir.
+            {t("history.dragHint")}
           </p>
         </aside>
 
@@ -467,25 +471,23 @@ export default function HistoryPage({ onOpen }: Props) {
             <h3 style={{ margin: 0 }}>{viewName}</h3>
             {view !== null && (
               <button className="btn" onClick={() => setView(null)}>
-                Voir « Sans dossier »
+                {t("history.viewNone")}
               </button>
             )}
           </div>
 
           <label className="field">
-            Recherche
+            {t("history.search")}
             <input
               className="search"
               type="search"
-              placeholder="fichier, transcription, résumé…"
+              placeholder={t("history.searchPh")}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
           </label>
           {searching && (
-            <p className="muted">
-              Recherche dans tout l'historique (tous dossiers).
-            </p>
+            <p className="muted">{t("history.searchGlobal")}</p>
           )}
 
           {error && (
@@ -495,14 +497,14 @@ export default function HistoryPage({ onOpen }: Props) {
           )}
 
           {rows === null ? (
-            <p className="muted">Chargement…</p>
+            <p className="muted">{t("common.loading")}</p>
           ) : groups.length === 0 ? (
             <p className="muted">
               {searching
-                ? "Aucun résultat."
+                ? t("history.noResults")
                 : view === null
-                  ? "Aucun résultat sans dossier."
-                  : `Aucun résultat dans « ${viewName} ».`}
+                  ? t("history.noResultsNone")
+                  : t("history.noResultsIn", { name: viewName })}
             </p>
           ) : (
             <div className="history-list">
@@ -522,7 +524,7 @@ export default function HistoryPage({ onOpen }: Props) {
                     </span>
                     <select
                       className="folder-pick"
-                      title="Ranger tous les résumés de ce fichier"
+                      title={t("history.fileAllTitle")}
                       value={
                         g.rows.every(
                           (r) => r.folderId === g.rows[0].folderId,
@@ -539,9 +541,9 @@ export default function HistoryPage({ onOpen }: Props) {
                         doMoveGroup(g.file, v === "" ? null : Number(v));
                       }}
                     >
-                      <option value="">Sans dossier</option>
+                      <option value="">{t("common.noneFolder")}</option>
                       <option value="mixed" disabled>
-                        Groupe partagé…
+                        {t("history.sharedGroup")}
                       </option>
                       {folders?.map((f) => (
                         <option key={f.id} value={f.id}>
@@ -554,8 +556,12 @@ export default function HistoryPage({ onOpen }: Props) {
                       style={{ marginLeft: "auto" }}
                     >
                       {g.rows.length}{" "}
-                      {g.rows.length > 1 ? "résumés" : "résumé"} ·{" "}
-                      {fmtDur(g.rows[0].durationSecs)} · ASR{" "}
+                      {t(
+                        g.rows.length > 1
+                          ? "common.summaries"
+                          : "common.summary",
+                      )}{" "}
+                      · {fmtDur(g.rows[0].durationSecs)} · ASR{" "}
                       {g.rows[0].asrModel}
                     </span>
                   </div>
@@ -578,9 +584,9 @@ export default function HistoryPage({ onOpen }: Props) {
                     >
                       <div className="row" style={{ marginTop: 0 }}>
                         <span className="history-file">
-                          {r.contextName
-                            ? `« ${r.contextName} »`
-                            : "Contexte par défaut"}
+                          {isDefaultContext(r.contextName)
+                            ? t("common.defaultContext")
+                            : `« ${r.contextName} »`}
                         </span>
                         <span
                           className="muted"
@@ -591,7 +597,7 @@ export default function HistoryPage({ onOpen }: Props) {
                         </span>
                         <select
                           className="folder-pick"
-                          title="Ranger dans un dossier"
+                          title={t("history.fileOneTitle")}
                           value={
                             r.folderId === null ? "" : String(r.folderId)
                           }
@@ -604,7 +610,7 @@ export default function HistoryPage({ onOpen }: Props) {
                             );
                           }}
                         >
-                          <option value="">Sans dossier</option>
+                          <option value="">{t("common.noneFolder")}</option>
                           {folders?.map((f) => (
                             <option key={f.id} value={f.id}>
                               {f.name}
@@ -618,13 +624,13 @@ export default function HistoryPage({ onOpen }: Props) {
                             remove(r);
                           }}
                         >
-                          Supprimer
+                          {t("common.delete")}
                         </button>
                       </div>
                       <span className="history-excerpt">
                         {r.summaryMarkdown.length > 140
                           ? r.summaryMarkdown.slice(0, 140) + "…"
-                          : r.summaryMarkdown || "Aucun résumé."}
+                          : r.summaryMarkdown || t("history.noSummary")}
                       </span>
                     </div>
                   ))}
@@ -652,16 +658,16 @@ export default function HistoryPage({ onOpen }: Props) {
 
       {toDelete && (
         <ConfirmDialog
-          title="Supprimer de l'historique"
-          message={`Supprimer « ${baseName(toDelete.file)} » de l'historique ?`}
+          title={t("history.deleteTitle")}
+          message={t("history.deleteMsg", { file: baseName(toDelete.file) })}
           onConfirm={doRemove}
           onCancel={() => setToDelete(null)}
         />
       )}
       {toDeleteFolder && (
         <ConfirmDialog
-          title="Supprimer le dossier"
-          message={`Supprimer le dossier « ${toDeleteFolder.name} » ? Ses résultats repassent « Sans dossier » (jamais supprimés).`}
+          title={t("history.deleteFolderTitle")}
+          message={t("history.folderDeleteMsg", { name: toDeleteFolder.name })}
           onConfirm={doDeleteFolder}
           onCancel={() => setToDeleteFolder(null)}
         />

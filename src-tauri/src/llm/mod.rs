@@ -37,8 +37,62 @@ impl Default for LlmConfig {
     }
 }
 
+/// F20 : la langue (auto / fr / en) pilote le **prompt de résumé** — les
+/// instructions, les sections et la langue de sortie. Le prompt est écrit
+/// dans la langue cible (pas de mélange FR/EN) pour un résumé homogène :
+/// - `auto` : prompt FR, résumé « dans la langue de la transcription » ;
+/// - `fr` : prompt FR, résumé en français ;
+/// - `en` : prompt EN, résumé en anglais.
+struct Prompts {
+    /// Intro « avec les intervenants » (F9).
+    speakers_intro: &'static str,
+    /// Intro texte intégral (pas de diarisation).
+    plain_intro: &'static str,
+    /// Intervenant·te non identifiée (F9).
+    speaker_unknown: &'static str,
+    /// Rôle de l'assistant.
+    role: &'static str,
+    /// « Produis un résumé en Markdown avec exactement ces sections : ».
+    produce_intro: &'static str,
+    /// Les 4 sections + hints (Synthèse / Points clés / Décisions / Actions).
+    sections: &'static str,
+    /// Orientation contexte (F15) — remplace le format par défaut.
+    context_intro: &'static str,
+}
+
+const FR_PROMPTS: Prompts = Prompts {
+    speakers_intro: "Voici la transcription d'une rencontre, segment par segment, avec l'intervenante qui parle :\n\n",
+    plain_intro: "Voici la transcription horodatée d'une rencontre :\n\n",
+    speaker_unknown: "Intervenant·te non identifiée",
+    role: "Tu es un assistant de synthèse de rencontre.\n",
+    produce_intro: "Produis un résumé en Markdown avec exactement ces sections :\n",
+    sections: "## Synthèse\n(un paragraphe, 3 à 5 phrases)\n## Points clés\n(puces)\n## Décisions\n(puces ; « aucune » si rien)\n## Actions à venir\n(puces : qui · quoi · échéance si mentionnée ; « aucune » si rien)",
+    context_intro: "Résume la transcription en suivant strictement ces instructions :\n\n",
+};
+
+const EN_PROMPTS: Prompts = Prompts {
+    speakers_intro: "Here is the transcription of a meeting, segment by segment, with the speaker:\n\n",
+    plain_intro: "Here is the timestamped transcription of a meeting:\n\n",
+    speaker_unknown: "Unidentified speaker",
+    role: "You are a meeting synthesis assistant.\n",
+    produce_intro: "Produce a summary in Markdown with exactly these sections:\n",
+    sections: "## Summary\n(one paragraph, 3 to 5 sentences)\n## Key points\n(bullet points)\n## Decisions\n(bullet points; \"none\" if none)\n## Upcoming actions\n(bullet points: who · what · deadline if mentioned; \"none\" if none)",
+    context_intro: "Summarize the transcription following strictly these instructions:\n\n",
+};
+
+/// Règles de fin du prompt — la **langue de sortie** du résumé (F20).
+/// `auto` (et code inconnu) : le résumé reste dans la langue de la
+/// transcription ; `fr` / `en` : le résumé est produit dans cette langue.
+fn rules(language: &str) -> &'static str {
+    match language {
+        "fr" => "Règles : produis le résumé en français, n'invente rien ; si tu doutes, dis-le explicitement. Produis directement le résumé, sans préambule ni reformulation des règles.",
+        "en" => "Rules: produce the summary in English, invent nothing; if in doubt, say so explicitly. Produce the summary directly, without preamble or restating the rules.",
+        _ => "Règles : reste dans la langue de la transcription, n'invente rien ; si tu doutes, dis-le explicitement. Produis directement le résumé, sans préambule ni reformulation des règles.",
+    }
+}
+
 /// Prompt de résumé — docs/architecture.md §5.1 — avec contexte de prompt
-/// utilisateur (F15).
+/// utilisateur (F15) et langue cible (F20).
 ///
 /// - `context` vide : format « rencontre » par défaut (Synthèse / Points
 ///   clés / Décisions / Actions à venir).
@@ -46,21 +100,21 @@ impl Default for LlmConfig {
 ///   le format par défaut et devient l'instruction de synthèse (ex. « résume
 ///   en 10 phrases »). La transcription reste fidèle ; seul le résumé est
 ///   dirigé, jamais la transcription.
-pub fn build_prompt(transcription: &Transcription, context: &str) -> String {
+/// - `language` : auto / fr / en — pilote les instructions, les sections et
+///   la langue de sortie (F20).
+pub fn build_prompt(transcription: &Transcription, context: &str, language: &str) -> String {
+    let p: &'static Prompts = if language == "en" { &EN_PROMPTS } else { &FR_PROMPTS };
     let mut s = String::new();
     // F9 : si la diarisation a tourné, la transcription passe **avec les
     // intervenants** (segment par segment) — qui a dit quoi (décisions et
     // actions à venir attribuées) ; sinon le texte intégral, comme avant.
     if has_speakers(transcription) {
-        s.push_str(
-            "Voici la transcription d'une rencontre, segment par segment, \
-             avec l'intervenante qui parle :\n\n",
-        );
+        s.push_str(p.speakers_intro);
         for seg in &transcription.segments {
             let sp = seg
                 .speaker
                 .clone()
-                .unwrap_or_else(|| "Intervenant·te non identifiée".into());
+                .unwrap_or_else(|| p.speaker_unknown.to_string());
             s.push_str(&format!(
                 "[{}–{}] {}: {}\n",
                 fmt_ts(seg.start),
@@ -71,32 +125,22 @@ pub fn build_prompt(transcription: &Transcription, context: &str) -> String {
         }
         s.push('\n');
     } else {
-        s.push_str("Voici la transcription horodatée d'une rencontre :\n\n");
+        s.push_str(p.plain_intro);
         s.push_str(&transcription.text);
         s.push_str("\n\n");
     }
     let ctx = context.trim();
     if ctx.is_empty() {
-        s.push_str("Tu es un assistant de synthèse de rencontre.\n");
-        s.push_str("Produis un résumé en Markdown avec exactement ces sections :\n");
-        s.push_str("## Synthèse\n(un paragraphe, 3 à 5 phrases)\n");
-        s.push_str("## Points clés\n(puces)\n");
-        s.push_str("## Décisions\n(puces ; « aucune » si rien)\n");
-        s.push_str(
-            "## Actions à venir\n(puces : qui · quoi · échéance si mentionnée ; « aucune » si rien)\n",
-        );
+        s.push_str(p.role);
+        s.push_str(p.produce_intro);
+        s.push_str(p.sections);
+        s.push('\n');
     } else {
-        s.push_str(
-            "Résume la transcription en suivant strictement ces instructions :\n\n",
-        );
+        s.push_str(p.context_intro);
         s.push_str(ctx);
         s.push_str("\n");
     }
-    s.push_str(
-        "Règles : reste dans la langue de la transcription, n'invente rien ; \
-          si tu doutes, dis-le explicitement. Produis directement le résumé, \
-          sans préambule ni reformulation des règles.",
-    );
+    s.push_str(rules(language));
     s
 }
 
@@ -276,15 +320,17 @@ pub fn llm_bin() -> PathBuf {
 /// - `cfg.provider` : F17 — `Some` = provider distant (OpenAI-compatible),
 ///   `None` = LLM local (llama.cpp).
 /// - `n_gpu_layers` : offload GPU (F10) ; `-1` = GPU, `0` = CPU (local seul).
+/// - `language` : auto / fr / en — pilote le prompt de résumé (F20).
 /// - `progress` : (tokens produits, max tokens).
 pub fn summarize(
     transcription: &Transcription,
     cfg: &LlmConfig,
     context: &str,
+    language: &str,
     n_gpu_layers: i32,
     progress: &mut dyn FnMut(u32, u32),
 ) -> Result<String, String> {
-    let prompt = build_prompt(transcription, context);
+    let prompt = build_prompt(transcription, context, language);
     let text = match &cfg.provider {
         // F17 : provider distant — le prompt sort de la machine (opt-in,
         // « à ses risques »).
@@ -530,7 +576,7 @@ mod tests {
     // F15 : contexte vide = format « rencontre » par défaut.
     #[test]
     fn default_context_uses_structured_format() {
-        let p = build_prompt(&tr(), "");
+        let p = build_prompt(&tr(), "", "auto");
         assert!(p.contains("## Synthèse"));
         assert!(p.contains("## Points clés"));
         assert!(p.contains("## Décisions"));
@@ -558,7 +604,7 @@ mod tests {
                 speaker: Some("Intervenante 2".into()),
             },
         ];
-        let p = build_prompt(&t, "");
+        let p = build_prompt(&t, "", "auto");
         assert!(p.contains("Intervenante 1: Bonjour, on s'arrange."));
         assert!(p.contains("Intervenante 2: Parfait."));
         assert!(p.contains("[0:00–0:12]"));
@@ -572,7 +618,7 @@ mod tests {
     // intégral — aucun « Intervenante » ne s'invente.
     #[test]
     fn no_speakers_keeps_plain_text() {
-        let p = build_prompt(&tr(), "");
+        let p = build_prompt(&tr(), "", "auto");
         assert!(!p.contains("Intervenante"));
         assert!(p.contains("transcription horodatée d'une rencontre"));
     }
@@ -580,7 +626,7 @@ mod tests {
     // F15 : un contexte ORIENTE le résumé — il remplace le format par défaut.
     #[test]
     fn context_orients_the_summary() {
-        let p = build_prompt(&tr(), "Résume en 10 phrases maximum.");
+        let p = build_prompt(&tr(), "Résume en 10 phrases maximum.", "auto");
         // L'instruction de l'utilisateur est présente…
         assert!(p.contains("Résume en 10 phrases maximum."));
         assert!(p.contains("suivant strictement ces instructions"));
@@ -591,6 +637,49 @@ mod tests {
         assert!(!p.contains("## Actions à venir"));
         // La transcription reste bien dans le prompt (jamais modifiée).
         assert!(p.contains("On a discuté du planning et de la suite."));
+    }
+
+    // F20 : `fr` — prompt FR, résumé en français.
+    #[test]
+    fn language_fr_is_french_prompt() {
+        let p = build_prompt(&tr(), "", "fr");
+        assert!(p.contains("## Synthèse"));
+        assert!(p.contains("produis le résumé en français"));
+        assert!(!p.contains("## Summary"));
+    }
+
+    // F20 : `en` — prompt **entièrement** EN (pas de mélange FR/EN), résumé en
+    // anglais.
+    #[test]
+    fn language_en_is_english_prompt() {
+        let p = build_prompt(&tr(), "", "en");
+        assert!(p.contains("## Summary"));
+        assert!(p.contains("## Key points"));
+        assert!(p.contains("## Decisions"));
+        assert!(p.contains("## Upcoming actions"));
+        assert!(p.contains("produce the summary in English"));
+        assert!(!p.contains("Tu es un assistant"));
+        assert!(!p.contains("Règles"));
+    }
+
+    // F20 : `auto` (et code inconnu) — comportement d'origine : prompt FR,
+    // résumé dans la langue de la transcription.
+    #[test]
+    fn language_auto_keeps_transcription_language_rule() {
+        for lang in ["auto", ""] {
+            let p = build_prompt(&tr(), "", lang);
+            assert!(p.contains("## Synthèse"));
+            assert!(p.contains("reste dans la langue de la transcription"));
+        }
+    }
+
+    // F20 : contexte (F15) + `en` — l'orientation est en EN aussi.
+    #[test]
+    fn language_en_with_context() {
+        let p = build_prompt(&tr(), "Summarize in at most 10 sentences.", "en");
+        assert!(p.contains("Summarize in at most 10 sentences."));
+        assert!(p.contains("following strictly these instructions"));
+        assert!(!p.contains("## Summary"));
     }
 
     // Boucle de répétition (cas réel « résumé en 10 phrases ») : le modèle

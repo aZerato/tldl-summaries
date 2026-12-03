@@ -735,6 +735,13 @@ audio {
   margin-left: auto;
 }
 
+/* Le libellé de re-résumé prend l'espace restant — le sélecteur de contexte
+   est calé au bord **droit** de la carte (les libellés EN y sont plus longs). */
+.resum > span.muted {
+  flex: 1;
+  min-width: 0;
+}
+
 /* F15/F16 : résumés par contexte (page Résultat). */
 .summ-title {
   margin: 24px 0 8px;
