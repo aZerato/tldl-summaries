@@ -463,8 +463,12 @@ vLLM, LM Studio ou une API web. L'ASR reste local (whisper.cpp).
 - **Traçabilité** : le modèle rapporté (`PipelineOutput.llm_model`)
   est celui du provider si actif, sinon l'id local.
 - **UI (« Mode avancé »)** : case « Résumer via un provider LLM
-  distant » + champs Base URL / Modèle (côté provider) / Clé API
-  (facultatif) + avertissement réseau.
+  distant » — le provider est un **formulaire** : les champs Base URL /
+  Modèle (côté provider) / Clé API (facultatif) sont un brouillon,
+  persistés au clic **« Enregistrer »** (« Annuler » rétablit la config
+  persistée) — pas de sauvegarde au clavier (un provider à moitié rempli
+  ne doit pas être actif) ; l'avertissement réseau n'est affiché que
+  quand le mode est **réellement** actif (provider persisté).
 - **Statut** : code en place (branchement + E2E `tldl-e2e llm-remote` —
   serveur local in-process, requête conforme, contenu reçu à
   l'identique) ; à valider dans l'app (case « Mode avancé »).
@@ -485,12 +489,30 @@ que ceux conseillés** — il est enregistré et sélectionnable.
 - **Garde-fous** : identifiant vide / nom vide / id déjà au catalogue /
   id déjà enregistré refusés ; une annulation n'enregistre rien
   (enregistrement seulement si le fichier est là).
+- **URL Hugging Face** (`hf_raw_url`) : un lien copié d'un navigateur est
+  souvent en `/blob/…` — cette URL sert la *page* du fichier (HTML), pas
+  le fichier. Le moteur le réécrit en `/resolve/…` (insensible à la
+  casse, casse du repo conservée) avant le téléchargement.
+- **Garde-fou taille** (`MIN_MODEL_BYTES` = 10 Mo) : un fichier de
+  quelques Ko est une page web (ex. un `/blob/` qui aurait échappé), pas
+  un modèle — refusé, retiré de `models/`, **pas** enregistré (le plus
+  petit modèle légitime du catalogue fait ~24 Mo).
+- **`custom_models` est propriétaire du backend** : seul
+  `download_custom_model` l'ajoute, seul `delete_model` le retire.
+  `set_config` (UI) ne le touche pas — le frontend étale une config qui
+  peut être périmée (ex. un choix de modèle posé après un
+  téléchargement) ; le champ est reporté de l'état courant
+  (`merge_owned_custom_models`, test unitaire). Supprimer un modèle
+  hors catalogue retire aussi son enregistrement (sinon il resterait
+  « à télécharger » sans jamais l'avoir été).
 - **UI (« Mode avancé »)** : type (LLM GGUF / ASR .bin / Intervenant
   ONNX) + identifiant + nom + taille (Mo, affichée) + URL ; annulation
   pendant le téléchargement (même événement `model-download-progress`
-  que F11).
-- **Statut** : code en place (commande + UI + merge `list_models`) ; à
-  valider dans l'app (téléchargement réel d'un modèle hors catalogue).
+  que F11) ; taille inconnue (0) affichée « taille n.c. », RAM omise
+  pour un modèle hors catalogue (pas de « 0 Go · 0 RAM »).
+- **Statut** : code en place (commande + UI + merge `list_models` +
+  garde-fous URL/taille) ; à valider dans l'app (téléchargement réel
+  d'un modèle hors catalogue).
 
 ### F19 — Ranger les résultats dans des dossiers ✅
 

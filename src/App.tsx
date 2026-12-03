@@ -28,7 +28,7 @@ export default function App() {
   return (
     <div className="app">
       <header className="app-header">
-        <span className="brand">TL;DW</span>
+        <span className="brand">TL;DL</span>
         <nav className="tabs">
           <button
             className={page === "import" ? "tab active" : "tab"}

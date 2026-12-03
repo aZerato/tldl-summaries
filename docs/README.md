@@ -1,6 +1,6 @@
-# TL;DW — Documentation du projet
+# TL;DL — Documentation du projet
 
-**TL;DW** (Too Long; Didn't Listen) — application **crossplateforme**
+**TL;DL** (Too Long; Didn't Listen) — application **crossplateforme**
 (Windows / macOS / Linux) : on lui passe un fichier **audio ou vidéo**
 (rencontre, entretien, réunion, podcast…), elle produit la **version
 synthétisée** — **transcription** + **résumé structuré** — grâce à des

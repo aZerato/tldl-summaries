@@ -94,6 +94,9 @@ Règles du catalogue :
   fichier passe par le **même moteur** (`.part` + renommage atomique,
   annulation) puis le modèle est **enregistré** (`Config.custom_models`)
   : il apparaît au sélecteur et est sélectionnable comme les autres.
+  Normalisation Hugging Face : `/blob/…` (page HTML) → `/resolve/…`
+  (fichier brut) ; un téléchargement < 10 Mo est refusé et retiré
+  (page web, pas un modèle).
 
 ## 6. Mesures — bench F12 (21/11/2026)
 

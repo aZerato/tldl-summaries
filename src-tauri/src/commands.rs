@@ -301,6 +301,23 @@ pub fn list_models(state: State<'_, AppState>) -> Vec<models::ModelInfo> {
     v
 }
 
+/// F18 : Hugging Face — une URL `/blob/<rév>/<fichier>` sert la *page* du
+/// fichier (HTML), le fichier brut est servi par `/resolve/<rév>/<fichier>`.
+/// On normalise avant téléchargement (les liens copiés d'un navigateur sont
+/// souvent en `/blob/`) — la détection est insensible à la casse, la
+/// casse du repo est conservée.
+fn hf_raw_url(url: &str) -> String {
+    match url.to_ascii_lowercase().find("/blob/") {
+        Some(pos) => format!("{}/resolve/", &url[..pos]),
+        None => url.to_string(),
+    }
+}
+
+/// F18 : un fichier modèle ne fait jamais quelques Ko — en dessous de ce
+/// seuil, le téléchargement est une page web (ex. `/blob/` HF), pas un
+/// modèle. Le plus petit modèle légitime du catalogue fait ~24 Mo (ONNX).
+const MIN_MODEL_BYTES: u64 = 10 * 1024 * 1024;
+
 /// F18 : téléchargement d'un modèle **hors catalogue** via une URL (mode
 /// avancé). Le fichier est posé dans `models/` (même contrat que F11 —
 /// `.part` + renommage atomique, annulation gérée) et le modèle est
@@ -333,7 +350,7 @@ pub async fn download_custom_model(
     let canceller = models::register_canceller(&id)
         .map_err(|_| "un téléchargement est déjà en cours pour ce modèle".to_string())?;
     let id_dl = id.clone();
-    let url_dl = url.clone();
+    let url_dl = hf_raw_url(&url);
     let res = tauri::async_runtime::spawn_blocking(move || {
         models::download(kind, &id_dl, &url_dl, canceller.as_ref(), &mut |r, t| {
             let _ = app.emit(
@@ -352,16 +369,29 @@ pub async fn download_custom_model(
     // `Ok` = téléchargé **ou** annulé : on n'enregistre que si le fichier est
     // bien là (une annulation n'enregistre rien).
     let _ = res?;
-    if models::model_path(kind, &id).exists() {
-        let cm = crate::config::CustomModel {
-            id: id.clone(),
-            kind,
-            name,
-            size_mb,
-        };
+    let path = models::model_path(kind, &id);
+    if !path.exists() {
+        return Ok(());
+    }
+    // F18 : un fichier de quelques Ko est une page web (ex. une URL `/blob/`
+    // qui aurait échappé), pas un modèle — refusé et retiré, pas
+    // enregistré.
+    let len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    if len < MIN_MODEL_BYTES {
+        let _ = std::fs::remove_file(&path);
+        return Err(format!(
+            "le fichier téléchargé fait seulement {len} octets — trop petit pour être un modèle. L'URL pointe probablement vers une page web : utilisez l'URL directe du fichier (Hugging Face : « resolve/… », pas « blob/… »)"
+        ));
+    }
+    {
         let mut c = state.config.lock().unwrap();
         if !c.custom_models.iter().any(|m| m.id == id) {
-            c.custom_models.push(cm);
+            c.custom_models.push(crate::config::CustomModel {
+                id: id.clone(),
+                kind,
+                name,
+                size_mb,
+            });
             c.save().map_err(|e| format!("config : {e}"))?;
         }
     }
@@ -415,13 +445,38 @@ pub fn cancel_model_download(id: String) -> bool {
 }
 
 /// Supprime un modèle local (F11) : le fichier est retiré de `models/`.
+///
+/// F18 : un modèle **hors catalogue** est reconnu via `custom_models`
+/// (config) — la suppression retire aussi son enregistrement (sinon il
+/// resterait « à télécharger » sans jamais l'avoir été). Le fichier est
+/// retiré s'il est là : un modèle dont le fichier a disparu reste
+/// supprimable, c'est l'enregistrement qui compte.
 #[tauri::command]
-pub fn delete_model(id: String) -> Result<(), String> {
-    let model = models::catalog()
-        .into_iter()
-        .find(|m| m.id == id)
-        .ok_or_else(|| "modèle inconnu".to_string())?;
-    models::delete(model.kind, &id)
+pub fn delete_model(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), String> {
+    let kind = {
+        let c = state.config.lock().unwrap();
+        match c.custom_models.iter().find(|m| m.id == id) {
+            Some(cm) => cm.kind,
+            None => models::catalog()
+                .into_iter()
+                .find(|m| m.id == id)
+                .ok_or_else(|| "modèle inconnu".to_string())?
+                .kind,
+        }
+    };
+    let path = models::model_path(kind, &id);
+    if path.exists() {
+        models::delete(kind, &id)?;
+    }
+    let mut c = state.config.lock().unwrap();
+    if let Some(pos) = c.custom_models.iter().position(|m| m.id == id) {
+        c.custom_models.remove(pos);
+        c.save().map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 /// Historique des traitements (plus récents en premier).
@@ -636,19 +691,54 @@ pub fn save_export(path: String, content: String) -> Result<(), String> {
     std::fs::write(&path, content).map_err(|e| format!("écriture de l'export : {e}"))
 }
 
+/// F18 : `custom_models` est **propriétaire du backend** — seul
+/// `download_custom_model` l'ajoute, seul `delete_model` le retire.
+/// Le frontend étale une config qui peut être périmée (ex. un choix de
+/// modèle posé après un téléchargement) : la config entrante est
+/// enregistrée telle quelle, sauf ce champ, qui est reporté de l'état
+/// courant.
+fn merge_owned_custom_models(current: &Config, mut incoming: Config) -> Config {
+    incoming.custom_models = current.custom_models.clone();
+    incoming
+}
+
 #[tauri::command]
 pub fn set_config(
     state: State<'_, AppState>,
     config: Config,
 ) -> Result<(), String> {
-    *state.config.lock().unwrap() = config.clone();
-    config.save()
+    let mut c = state.config.lock().unwrap();
+    *c = merge_owned_custom_models(&c, config);
+    c.save()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::transcription_from_record;
+    use super::{merge_owned_custom_models, transcription_from_record};
+    use crate::config::{Config, CustomModel};
+    use crate::models::ModelKind;
     use crate::storage::HistoryRecord;
+
+    /// F18 : une `set_config` du frontend (qui étale une config périmée —
+    /// ex. un choix de modèle posé après un téléchargement) ne doit pas
+    /// effacer `custom_models` : le champ est reporté de l'état courant.
+    #[test]
+    fn set_config_preserves_custom_models() {
+        let mut current = Config::default();
+        current.custom_models.push(CustomModel {
+            id: "custom".into(),
+            kind: ModelKind::Llm,
+            name: "Modèle custom".into(),
+            size_mb: 1000,
+        });
+        // La config entrante (côté UI) ne le connaît pas : vide.
+        let incoming = Config::default();
+        let merged = merge_owned_custom_models(&current, incoming);
+        assert_eq!(merged.custom_models.len(), 1);
+        assert_eq!(merged.custom_models[0].id, "custom");
+        // Le reste de la config entrante est pris tel quel.
+        assert_eq!(merged.language, Config::default().language);
+    }
 
     fn rec(json: Option<&str>) -> HistoryRecord {
         HistoryRecord {

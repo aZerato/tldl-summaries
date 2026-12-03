@@ -6,11 +6,17 @@ import {
   deleteModel,
   downloadCustomModel,
   downloadModel,
+  getConfig,
   listDevices,
   listModels,
   setConfig,
 } from "../api/tauri";
-import type { AppConfig, DeviceInfo, ModelInfo } from "../types";
+import type {
+  AppConfig,
+  DeviceInfo,
+  LlmProvider,
+  ModelInfo,
+} from "../types";
 
 interface Props {
   config: AppConfig;
@@ -69,8 +75,22 @@ export default function SettingsPage({ config, onChange }: Props) {
   const llm = models.filter((m) => m.kind === "llm");
   const diar = models.filter((m) => m.kind === "diar");
   const busy = dl !== null;
-  // F17 : provider LLM distant courant (config) — `null` = LLM local.
+  // F17 : `prov` = provider **persisté** (la vérité — le mode n'est actif
+  // qu'une fois persisté) ; `provDraft` = brouillon du formulaire.
   const prov = config.llmProvider;
+  const [provDraft, setProvDraft] = useState<LlmProvider | null>(prov);
+  const [provSaved, setProvSaved] = useState(false);
+
+  // F18 : progression du téléchargement hors catalogue (mêmes événements
+  // que F11) — le total connu est le `Content-Length`, sinon la taille
+  // saisie par l'utilisateur (0 = inconnue).
+  const dlTotal = dl ? (dl.total > 0 ? dl.total : cmSize * MB) : 0;
+  const dlPct = dl && dlTotal > 0 ? Math.min(100, (dl.received / dlTotal) * 100) : 0;
+  const dlLabel = dl
+    ? dlTotal > 0
+      ? `${(dl.received / MB).toFixed(0)} / ${(dlTotal / MB).toFixed(0)} Mo`
+      : `${(dl.received / MB).toFixed(0)} Mo reçus`
+    : "";
 
   function save(next: AppConfig) {
     onChange(next);
@@ -131,6 +151,12 @@ export default function SettingsPage({ config, onChange }: Props) {
         setCmName("");
         setCmSize(0);
         setCmUrl("");
+        // Le backend est la source de vérité de `customModels` — on la
+        // recharge (sinon la prochaine sauvegarde étalerait une copie
+        // périmée du frontend).
+        getConfig()
+          .then(onChange)
+          .catch(() => undefined);
         listModels()
           .then(setModels)
           .catch(() => undefined);
@@ -144,6 +170,30 @@ export default function SettingsPage({ config, onChange }: Props) {
 
   function doCancelCustom() {
     cancelModelDownload(cmId.trim()).catch(() => undefined);
+  }
+
+  // F17 : le provider est un **formulaire** — les champs (Base URL,
+  // modèle, clé) sont un brouillon, persistés au clic « Enregistrer »
+  // (pas de sauvegarde au clavier : un provider à moitié rempli ne doit
+  // pas être actif — l'app reste 100 % local tant qu'il n'est pas
+  // persisté).
+  function editProv(patch: Partial<LlmProvider>) {
+    if (!provDraft) return;
+    setProvDraft({ ...provDraft, ...patch });
+    setProvSaved(false);
+  }
+
+  function saveProvider() {
+    if (!provDraft) return;
+    save({
+      ...config,
+      llmProvider: {
+        baseUrl: provDraft.baseUrl.trim(),
+        model: provDraft.model.trim(),
+        apiKey: provDraft.apiKey.trim(),
+      },
+    });
+    setProvSaved(true);
   }
 
   function dlControl(m: ModelInfo) {
@@ -220,7 +270,8 @@ export default function SettingsPage({ config, onChange }: Props) {
               />
               <span className="model-name">{m.name}</span>
               <span className="muted">
-                {m.sizeMb} Mo · ~{m.ramGb} Go RAM
+                {m.sizeMb > 0 ? `${m.sizeMb} Mo` : "taille n.c."}
+                {m.ramGb > 0 ? ` · ~${m.ramGb} Go RAM` : ""}
                 {m.available ? "" : " · à télécharger"}
               </span>
               {m.isDefault && <span className="badge">défaut</span>}
@@ -246,8 +297,10 @@ export default function SettingsPage({ config, onChange }: Props) {
               />
               <span className="model-name">{m.name}</span>
               <span className="muted">
-                {(m.sizeMb / 1024).toFixed(1).replace(".", ",")} Go ·
-                ~{m.ramGb} Go RAM
+                {m.sizeMb > 0
+                  ? `${(m.sizeMb / 1024).toFixed(1).replace(".", ",")} Go`
+                  : "taille n.c."}
+                {m.ramGb > 0 ? ` · ~${m.ramGb} Go RAM` : ""}
                 {m.available ? "" : " · à télécharger"}
               </span>
               {m.isDefault && <span className="badge">défaut</span>}
@@ -283,7 +336,7 @@ export default function SettingsPage({ config, onChange }: Props) {
             <label className="model-pick">
               <span className="model-name">{m.name}</span>
               <span className="muted">
-                {m.sizeMb} Mo
+                {m.sizeMb > 0 ? `${m.sizeMb} Mo` : "taille n.c."}
                 {m.available ? "" : " · à télécharger"}
               </span>
             </label>
@@ -380,32 +433,38 @@ export default function SettingsPage({ config, onChange }: Props) {
         <label className="field field-check">
           <input
             type="checkbox"
-            checked={prov !== null}
-            onChange={(e) =>
-              save({
-                ...config,
-                llmProvider: e.target.checked
-                  ? { baseUrl: "http://localhost:11434/v1", model: "", apiKey: "" }
-                  : null,
-              })
-            }
+            checked={provDraft !== null}
+            onChange={(e) => {
+              setProvSaved(false);
+              // Cocher ouvre le formulaire (brouillon — rien n'est actif
+              // tant que « Enregistrer » n'est pas cliqué) ; décocher
+              // désactive le mode (config persistée à null).
+              if (e.target.checked) {
+                setProvDraft({
+                  baseUrl: "http://localhost:11434/v1",
+                  model: "",
+                  apiKey: "",
+                });
+              } else {
+                setProvDraft(null);
+                save({ ...config, llmProvider: null });
+              }
+            }}
           />
           Résumer via un provider LLM distant (OpenAI-compatible)
         </label>
-        {prov && (
+        {provDraft !== null && (
           <>
             <label className="field">
               Base URL
               <input
                 type="text"
-                value={prov.baseUrl}
+                value={provDraft.baseUrl}
                 placeholder="http://localhost:11434/v1"
-                onChange={(e) =>
-                  save({ ...config, llmProvider: { ...prov, baseUrl: e.target.value } })
-                }
+                onChange={(e) => editProv({ baseUrl: e.target.value })}
               />
               <span className="muted">
-                La requête part sur <code>{(prov.baseUrl || "…").trimEnd() + "/chat/completions"}</code> —
+                La requête part sur <code>{(provDraft.baseUrl || "…").trimEnd() + "/chat/completions"}</code> —
                 Ollama (<code>/v1</code>), llama-server, vLLM, LM Studio…
               </span>
             </label>
@@ -413,29 +472,42 @@ export default function SettingsPage({ config, onChange }: Props) {
               Modèle (côté provider)
               <input
                 type="text"
-                value={prov.model}
+                value={provDraft.model}
                 placeholder="llama3.1"
-                onChange={(e) =>
-                  save({ ...config, llmProvider: { ...prov, model: e.target.value } })
-                }
+                onChange={(e) => editProv({ model: e.target.value })}
               />
             </label>
             <label className="field">
               Clé API (facultatif)
               <input
                 type="password"
-                value={prov.apiKey}
-                onChange={(e) =>
-                  save({ ...config, llmProvider: { ...prov, apiKey: e.target.value } })
-                }
+                value={provDraft.apiKey}
+                onChange={(e) => editProv({ apiKey: e.target.value })}
               />
             </label>
-            <div className="error" role="alert">
-              Attention : le prompt et le résumé transitent sur le réseau — le
-              100 % local est désactivé tant que ce mode est actif. C'est le
-              provider (pas le LLM local choisi ci-dessus) qui produit le
-              résumé.
+            <div className="row" style={{ marginTop: 0 }}>
+              <button
+                className="btn primary"
+                disabled={
+                  !provDraft.baseUrl.trim() || !provDraft.model.trim()
+                }
+                onClick={saveProvider}
+              >
+                Enregistrer
+              </button>
+              <button className="btn" onClick={() => setProvDraft(prov)}>
+                Annuler
+              </button>
+              {provSaved && <span className="muted">Enregistré ✓</span>}
             </div>
+            {prov !== null && (
+              <div className="error" role="alert">
+                Attention : le prompt et le résumé transitent sur le réseau —
+                le 100 % local est désactivé tant que ce mode est actif.
+                C'est le provider (pas le LLM local choisi ci-dessus) qui
+                produit le résumé.
+              </div>
+            )}
           </>
         )}
 
@@ -497,12 +569,15 @@ export default function SettingsPage({ config, onChange }: Props) {
           />
         </label>
         {dl && dl.id === cmId.trim() ? (
-          <div className="row" style={{ marginTop: 0 }}>
-            <span className="muted">Téléchargement…</span>
+          <span className="dl">
+            <span className="dl-bar">
+              <span style={{ width: `${dlPct}%` }} />
+            </span>
+            <span className="dl-pct">{dlLabel}</span>
             <button className="btn" onClick={doCancelCustom}>
               Annuler
             </button>
-          </div>
+          </span>
         ) : (
           <button
             className="btn primary"
