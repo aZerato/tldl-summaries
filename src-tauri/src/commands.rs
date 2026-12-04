@@ -1,4 +1,4 @@
-//! API exposée au frontend (Tauri commands).
+//! API exposed to the frontend (Tauri commands).
 
 use tauri::{AppHandle, Emitter, State};
 
@@ -12,14 +12,14 @@ pub struct ProgressEvent {
     pub total: f64,
 }
 
-/// Sonde d'un fichier (format, durée, pistes).
+/// Probe a file (format, duration, tracks).
 #[tauri::command]
 pub fn probe_media(path: String) -> Result<media::MediaInfo, String> {
     media::probe(&path)
 }
 
-/// Pipeline complet (sonde → WAV → ASR → LLM).
-/// La progression est émise à l'événement `pipeline-progress`.
+/// Full pipeline (probe → WAV → ASR → LLM).
+/// Progress is emitted on the `pipeline-progress` event.
 #[tauri::command]
 pub async fn run_pipeline(
     app: AppHandle,
@@ -28,19 +28,21 @@ pub async fn run_pipeline(
     asr_model: String,
     llm_model: String,
     language: String,
-    // Id du contexte de prompt (F15) ; `None` = contexte par défaut.
+    // Id of the prompt context (F15); `None` = default context.
     context_id: Option<i64>,
-    // F14 : section traitée (secondes, bornes absolues du fichier source).
-    // `None`/valeur nulle = fichier complet (le pipeline borne à la sonde).
+    // F14: processed section (seconds, absolute bounds of the source file).
+    // `None`/null value = whole file (the pipeline clamps to the probe).
     section_start: Option<f64>,
     section_end: Option<f64>,
-    // F9 : nombre d'intervenants demandé au moment de la transcription ;
-    // `0` = auto (détecté par le clustering).
+    // F9: number of speakers requested at transcription time;
+    // `0` = auto (detected by clustering).
     diar_speakers: u8,
 ) -> Result<pipeline::PipelineOutput, String> {
-    // F15 : résolution du contexte (nom pour la consignation, instructions
-    // pour le prompt **LLM — le résumé**, jamais la transcription) avant le
-    // pipeline.
+    // F15: context resolution (name for the record, instructions for the
+    // **LLM prompt — the summary**, never the transcription) before the
+    // pipeline. F20: the default context (none) is recorded **empty** —
+    // the UI translates it in the current language, not a FR label fixed
+    // in the data.
     let (context_instructions, context_name) = match context_id {
         Some(id) => {
             let c = state
@@ -51,14 +53,14 @@ pub async fn run_pipeline(
                 .map_err(|e| format!("contexte : {e}"))?;
             (c.instructions, c.name)
         }
-        None => (String::new(), "Contexte par défaut".to_string()),
+        None => (String::new(), String::new()),
     };
-    // F9 : le on/off se lit dans la config courante (comme le GPU — pas un
-    // argument de commande) ; le nombre d'intervenants est un argument de
-    // commande (demandé au moment de la transcription, 0 = auto).
+    // F9: the on/off is read from the current config (like the GPU — not a
+    // command argument); the number of speakers is a command argument
+    // (requested at transcription time, 0 = auto).
     let diarize = state.config.lock().unwrap().diarize;
-    // F17 : provider LLM distant — lu dans la config courante (comme le
-    // GPU / la séparation) ; `None` = LLM local par défaut (100 % local).
+    // F17: remote LLM provider — read from the current config (like the
+    // GPU / the separation); `None` = local LLM by default (100% local).
     let llm_provider = state.config.lock().unwrap().llm_provider.clone();
     let (asr_model, llm_model, language, temperature, use_gpu) = {
         let c = state.config.lock().unwrap();
@@ -82,13 +84,13 @@ pub async fn run_pipeline(
             c.use_gpu,
         )
     };
-    // F10 : résolution du device (auto-détection ; bascule CPU si le GPU
-    // demandé est absent — C3 « GPU optionnel, CPU viable »).
+    // F10: device resolution (auto-detection; CPU fallback if the requested
+    // GPU is absent — C3 "optional GPU, viable CPU").
     let dev = gpu::resolve(use_gpu);
     let input_copy = input.clone();
     let res = tauri::async_runtime::spawn_blocking(move || {
-        // F14 : section traitée — `None` = valeur par défaut (le pipeline
-        // borne à la sonde : 0 = début, 0 = « tout » → fichier complet).
+        // F14: processed section — `None` = default (the pipeline clamps to
+        // the probe: 0 = start, 0 = "whole" → whole file).
         let section_start = section_start.unwrap_or(0.0);
         let section_end = section_end.unwrap_or(0.0);
         let opts = pipeline::PipelineOptions {
@@ -124,7 +126,7 @@ pub async fn run_pipeline(
     .map_err(|_| "thread pipeline interrompu".to_string())?;
     let output = res?;
 
-    // F7 : consignation automatique dans l'historique (SQLite).
+    // F7: automatic record in the history (SQLite).
     {
         let transcription_json = serde_json::to_string(&output.transcription)
             .map_err(|e| e.to_string())?;
@@ -141,7 +143,7 @@ pub async fn run_pipeline(
             &output.transcription.text,
             &transcription_json,
             &output.summary_markdown,
-            // F14 : la section traitée (bornes absolues du source).
+            // F14: the processed section (absolute bounds of the source).
             output.section_start,
             output.section_end,
         )
@@ -151,19 +153,19 @@ pub async fn run_pipeline(
     Ok(output)
 }
 
-/// Re-résumé d'un enregistrement **sans re-transcrire** (F15/F16) : la
-/// transcription stockée (`transcription_json`) est relue et seule l'étape
-/// LLM est relancée, avec le contexte choisi. Un **nouvel** enregistrement est
-/// consigné (même transcription, nouveau résumé) ; en cas d'erreur LLM,
-/// aucun n'est créé (l'ancien reste intact).
+/// Re-summary of a record **without re-transcribing** (F15/F16): the stored
+/// transcription (`transcription_json`) is re-read and only the LLM step is
+/// re-run, with the chosen context. A **new** record is made (same
+/// transcription, new summary); on an LLM error, none is made (the old one
+/// stays intact).
 ///
-/// Le contexte n'agit que sur le résumé — jamais sur la transcription.
+/// The context only affects the summary — never the transcription.
 #[tauri::command]
 pub async fn re_summarize(
     app: AppHandle,
     state: State<'_, AppState>,
     id: i64,
-    // Id du contexte de prompt (F15) ; `None` = contexte par défaut.
+    // Id of the prompt context (F15); `None` = default context.
     context_id: Option<i64>,
 ) -> Result<storage::HistoryRecord, String> {
     let rec = state
@@ -173,8 +175,9 @@ pub async fn re_summarize(
         .get(id)
         .map_err(|e| format!("historique : {e}"))?;
     let transcription = transcription_from_record(&rec)?;
-    // F15 : contexte (nom pour la consignation, instructions pour le prompt
-    // LLM — le résumé, jamais la transcription).
+    // F15: context (name for the record, instructions for the LLM prompt —
+    // the summary, never the transcription). F20: default context (none)
+    // recorded empty — translated by the UI, no FR label in the data.
     let (context_instructions, context_name) = match context_id {
         Some(cid) => {
             let c = state
@@ -185,28 +188,31 @@ pub async fn re_summarize(
                 .map_err(|e| format!("contexte : {e}"))?;
             (c.instructions, c.name)
         }
-        None => (String::new(), "Contexte par défaut".to_string()),
+        None => (String::new(), String::new()),
     };
-    // Modèle/temperature/device : ceux de la config courante (F10 : bascule
-    // CPU si le GPU demandé est absent).
-    let (llm_model, temperature, use_gpu) = {
+    // Model/temperature/language/device: those of the current config (F10:
+    // CPU fallback if the requested GPU is absent) — F20: the language
+    // drives the summary prompt as in the pipeline.
+    let (llm_model, temperature, language, use_gpu) = {
         let c = state.config.lock().unwrap();
-        (c.llm_model.clone(), c.temperature, c.use_gpu)
+        (c.llm_model.clone(), c.temperature, c.language.clone(), c.use_gpu)
     };
-    // F17 : provider LLM distant (config courante) — `None` = LLM local.
+    // F17: remote LLM provider (current config) — `None` = local LLM.
     let llm_provider = state.config.lock().unwrap().llm_provider.clone();
     let dev = gpu::resolve(use_gpu);
-    // Les valeurs consommées par la closure : la closure est `move` — on
-    // prélève ce qu'elle utilise, et on garde `dev.name` pour la consignation.
+    // The values consumed by the closure: the closure is `move` — we take
+    // what it uses, and keep `dev.name` for the record.
     let n_gpu_layers = dev.n_gpu_layers;
     let device_name = dev.name.clone();
     let llm_model_run = llm_model.clone();
+    let language_run = language.clone();
     let res = tauri::async_runtime::spawn_blocking(move || {
         pipeline::re_summary(
             &transcription,
             &llm_model_run,
             temperature,
             &context_instructions,
+            &language_run,
             n_gpu_layers,
             llm_provider.as_ref(),
             &mut |p| {
@@ -225,8 +231,8 @@ pub async fn re_summarize(
     .map_err(|_| "thread résumé interrompu".to_string())?;
     let summary_markdown = res?;
 
-    // Consignation : la transcription (texte + JSON) est reportée à
-    // l'identique ; seul le résumé change.
+    // Record: the transcription (text + JSON) is carried over as-is; only
+    // the summary changes.
     let new_id = {
         let st = state.storage.lock().unwrap();
         st.save(
@@ -240,15 +246,15 @@ pub async fn re_summarize(
             &rec.transcription,
             rec.transcription_json.as_deref().unwrap_or_default(),
             &summary_markdown,
-            // F14 : la section de l'enregistrement d'origine est préservée
-            // (le re-résumé ne re-tranche pas).
+            // F14: the section of the original record is preserved (the
+            // re-summary does not re-slice).
             rec.section_start,
             rec.section_end,
         )
         .map_err(|e| format!("historique : {e}"))?
     };
-    // F19 : le nouveau résumé reste rangé dans le dossier de
-    // l'enregistrement d'origine (s'il y en est un).
+    // F19: the new summary stays filed in the folder of the original
+    // record (if it has one).
     if rec.folder_id.is_some() {
         state
             .storage
@@ -261,10 +267,10 @@ pub async fn re_summarize(
     st.get(new_id).map_err(|e| format!("historique : {e}"))
 }
 
-/// Transcription d'un enregistrement, relue pour un re-résumé : le JSON
-/// stocké (texte + segments + langue) s'il est lisible, sinon le texte seul
-/// (lignes antérieures à la migration — mêmes replis que `toOutput` côté
-/// frontend).
+/// Transcription of a record, re-read for a re-summary: the stored JSON
+/// (text + segments + language) if it is readable, otherwise the text alone
+/// (rows from before the migration — same fallbacks as `toOutput` on the
+/// frontend side).
 fn transcription_from_record(rec: &storage::HistoryRecord) -> Result<asr::Transcription, String> {
     match &rec.transcription_json {
         Some(j) => serde_json::from_str(j)
@@ -277,11 +283,11 @@ fn transcription_from_record(rec: &storage::HistoryRecord) -> Result<asr::Transc
     }
 }
 
-/// Catalogue des modèles + état local + modèles hors catalogue (F18).
+/// Model catalog + local state + out-of-catalog models (F18).
 ///
-/// Le catalogue statique (models.rs) est complété par les modèles
-/// téléchargés via URL (config `custom_models`) : ils apparaissent au
-/// sélecteur et sont sélectionnables comme n'importe quel autre modèle.
+/// The static catalog (models.rs) is completed by the models downloaded
+/// via URL (config `custom_models`): they show up in the picker and are
+/// selectable like any other model.
 #[tauri::command]
 pub fn list_models(state: State<'_, AppState>) -> Vec<models::ModelInfo> {
     let mut v = models::status();
@@ -301,11 +307,10 @@ pub fn list_models(state: State<'_, AppState>) -> Vec<models::ModelInfo> {
     v
 }
 
-/// F18 : Hugging Face — une URL `/blob/<rév>/<fichier>` sert la *page* du
-/// fichier (HTML), le fichier brut est servi par `/resolve/<rév>/<fichier>`.
-/// On normalise avant téléchargement (les liens copiés d'un navigateur sont
-/// souvent en `/blob/`) — la détection est insensible à la casse, la
-/// casse du repo est conservée.
+/// F18: Hugging Face — a `/blob/<rev>/<file>` URL serves the file's *page*
+/// (HTML), the raw file is served by `/resolve/<rev>/<file>`. We normalize
+/// before download (links copied from a browser are often `/blob/`) — the
+/// detection is case-insensitive, the repo's casing is preserved.
 fn hf_raw_url(url: &str) -> String {
     match url.to_ascii_lowercase().find("/blob/") {
         Some(pos) => format!("{}/resolve/", &url[..pos]),
@@ -313,19 +318,18 @@ fn hf_raw_url(url: &str) -> String {
     }
 }
 
-/// F18 : un fichier modèle ne fait jamais quelques Ko — en dessous de ce
-/// seuil, le téléchargement est une page web (ex. `/blob/` HF), pas un
-/// modèle. Le plus petit modèle légitime du catalogue fait ~24 Mo (ONNX).
+/// F18: a model file is never a few KB — below this threshold, the download
+/// is a web page (e.g. HF `/blob/`), not a model. The smallest legitimate
+/// model in the catalog is ~24 MB (ONNX).
 const MIN_MODEL_BYTES: u64 = 10 * 1024 * 1024;
 
-/// F18 : téléchargement d'un modèle **hors catalogue** via une URL (mode
-/// avancé). Le fichier est posé dans `models/` (même contrat que F11 —
-/// `.part` + renommage atomique, annulation gérée) et le modèle est
-/// **enregistré** (config `custom_models`) pour apparaître au sélecteur et
-/// être sélectionnable.
+/// F18: download a model **outside the catalog** via a URL (advanced mode).
+/// The file is placed in `models/` (same contract as F11 — `.part` + atomic
+/// rename, cancellation handled) and the model is **registered** (config
+/// `custom_models`) to show up in the picker and be selectable.
 ///
-/// `kind` : "asr" | "llm" | "diar" — la nature du modèle (pilote le nom de
-/// fichier : `whisper-<id>.bin` / `llm-<id>.gguf` / `diar-<id>.onnx`).
+/// `kind`: "asr" | "llm" | "diar" — the nature of the model (drives the
+/// file name: `whisper-<id>.bin` / `llm-<id>.gguf` / `diar-<id>.onnx`).
 #[tauri::command]
 pub async fn download_custom_model(
     app: AppHandle,
@@ -366,16 +370,15 @@ pub async fn download_custom_model(
     .await
     .map_err(|_| "téléchargement interrompu".to_string())?;
     models::deregister_canceller(&id);
-    // `Ok` = téléchargé **ou** annulé : on n'enregistre que si le fichier est
-    // bien là (une annulation n'enregistre rien).
+    // `Ok` = downloaded **or** cancelled: we only register if the file is
+    // indeed there (a cancellation registers nothing).
     let _ = res?;
     let path = models::model_path(kind, &id);
     if !path.exists() {
         return Ok(());
     }
-    // F18 : un fichier de quelques Ko est une page web (ex. une URL `/blob/`
-    // qui aurait échappé), pas un modèle — refusé et retiré, pas
-    // enregistré.
+    // F18: a file of a few KB is a web page (e.g. a `/blob/` URL that
+    // slipped through), not a model — refused and removed, not registered.
     let len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
     if len < MIN_MODEL_BYTES {
         let _ = std::fs::remove_file(&path);
@@ -398,10 +401,11 @@ pub async fn download_custom_model(
     Ok(())
 }
 
-/// Téléchargement d'un modèle (F11, opt-in).
+/// Download a model (F11, opt-in).
 ///
-/// La progression est émise à l'événement `model-download-progress`.
-/// Résout en `Ok` si téléchargé **ou annulé** ; `Err` si échec réseau/lecture.
+/// Progress is emitted on the `model-download-progress` event.
+/// Resolves to `Ok` if downloaded **or cancelled**; `Err` on network/read
+/// failure.
 #[tauri::command]
 pub async fn download_model(app: AppHandle, id: String) -> Result<(), String> {
     let model = models::catalog()
@@ -437,20 +441,20 @@ pub async fn download_model(app: AppHandle, id: String) -> Result<(), String> {
     res
 }
 
-/// Annule un téléchargement de modèle en cours (F11).
-/// Retourne `true` s'il y avait un téléchargement à annuler.
+/// Cancel an in-progress model download (F11).
+/// Returns `true` if there was a download to cancel.
 #[tauri::command]
 pub fn cancel_model_download(id: String) -> bool {
     models::cancel_download(&id)
 }
 
-/// Supprime un modèle local (F11) : le fichier est retiré de `models/`.
+/// Delete a local model (F11): the file is removed from `models/`.
 ///
-/// F18 : un modèle **hors catalogue** est reconnu via `custom_models`
-/// (config) — la suppression retire aussi son enregistrement (sinon il
-/// resterait « à télécharger » sans jamais l'avoir été). Le fichier est
-/// retiré s'il est là : un modèle dont le fichier a disparu reste
-/// supprimable, c'est l'enregistrement qui compte.
+/// F18: an **out-of-catalog** model is recognized via `custom_models`
+/// (config) — the deletion also removes its registration (otherwise it
+/// would stay "to download" without ever having been). The file is removed
+/// if it is there: a model whose file has disappeared stays deletable, it
+/// is the registration that counts.
 #[tauri::command]
 pub fn delete_model(
     state: State<'_, AppState>,
@@ -479,7 +483,7 @@ pub fn delete_model(
     Ok(())
 }
 
-/// Historique des traitements (plus récents en premier).
+/// History of the runs (newest first).
 #[tauri::command]
 pub fn list_history(
     state: State<'_, AppState>,
@@ -488,7 +492,7 @@ pub fn list_history(
     state.storage.lock().unwrap().list(limit.unwrap_or(50))
 }
 
-/// Enregistrement complet de l'historique (réouverture — F7).
+/// Full history record (re-opening — F7).
 #[tauri::command]
 pub fn get_history(
     state: State<'_, AppState>,
@@ -497,7 +501,7 @@ pub fn get_history(
     state.storage.lock().unwrap().get(id)
 }
 
-/// Recherche plein texte dans l'historique (F7).
+/// Full-text search in the history (F7).
 #[tauri::command]
 pub fn search_history(
     state: State<'_, AppState>,
@@ -506,7 +510,7 @@ pub fn search_history(
     state.storage.lock().unwrap().search(&query)
 }
 
-/// Résultats déjà produits pour un fichier (F16) — plus récents en premier.
+/// Results already produced for a file (F16) — newest first.
 #[tauri::command]
 pub fn history_for_file(
     state: State<'_, AppState>,
@@ -515,7 +519,7 @@ pub fn history_for_file(
     state.storage.lock().unwrap().find_by_file(&file)
 }
 
-/// Supprime un enregistrement de l'historique (F7) ; erreur si introuvable.
+/// Delete a history record (F7); error if not found.
 #[tauri::command]
 pub fn delete_history(
     state: State<'_, AppState>,
@@ -529,7 +533,7 @@ pub fn delete_history(
         .map_err(|e| format!("historique : {e}"))
 }
 
-/// Crée un dossier de rangement (F19) ; renvoie l'id de la ligne.
+/// Create a filing folder (F19); returns the row id.
 #[tauri::command]
 pub fn create_folder(state: State<'_, AppState>, name: String) -> Result<i64, String> {
     let name = name.trim();
@@ -544,14 +548,14 @@ pub fn create_folder(state: State<'_, AppState>, name: String) -> Result<i64, St
         .map_err(|e| format!("dossiers : {e}"))
 }
 
-/// Dossiers de rangement (F19) + nombre d'enregistrements de chacun.
+/// Filing folders (F19) + record count of each.
 #[tauri::command]
 pub fn list_folders(state: State<'_, AppState>) -> Result<Vec<storage::Folder>, String> {
     state.storage.lock().unwrap().list_folders()
 }
 
-/// Supprime un dossier (F19) ; ses résultats repassent « Sans dossier »
-/// (jamais supprimés) ; erreur si introuvable.
+/// Delete a folder (F19); its results go back to "No folder" (never
+/// deleted); error if not found.
 #[tauri::command]
 pub fn delete_folder(state: State<'_, AppState>, id: i64) -> Result<(), String> {
     state
@@ -562,8 +566,8 @@ pub fn delete_folder(state: State<'_, AppState>, id: i64) -> Result<(), String> 
         .map_err(|e| format!("dossiers : {e}"))
 }
 
-/// Rangement (F19) : déplace un enregistrement vers un dossier, ou vers
-/// « Sans dossier » (`folder_id = None`).
+/// Filing (F19): move a record to a folder, or to "No folder"
+/// (`folder_id = None`).
 #[tauri::command]
 pub fn move_record(
     state: State<'_, AppState>,
@@ -578,9 +582,9 @@ pub fn move_record(
         .map_err(|e| format!("dossiers : {e}"))
 }
 
-/// Rangement de groupe (F19) : tous les enregistrements d'un fichier
-/// (même transcription) vers un dossier, ou « Sans dossier »
-/// (`folder = None`) — atomique, le groupe n'est jamais partagé.
+/// Group filing (F19): all the records of a file (same transcription) to a
+/// folder, or "No folder" (`folder = None`) — atomic, the group is never
+/// split.
 #[tauri::command]
 pub fn move_file_to_folder(
     state: State<'_, AppState>,
@@ -595,8 +599,8 @@ pub fn move_file_to_folder(
         .map_err(|e| format!("dossiers : {e}"))
 }
 
-/// Enregistrements rangés dans un dossier (F19) — `folder = None` =
-/// « Sans dossier ». Plus récents en premier.
+/// Records filed in a folder (F19) — `folder = None` = "No folder". Newest
+/// first.
 #[tauri::command]
 pub fn list_history_folder(
     state: State<'_, AppState>,
@@ -610,7 +614,7 @@ pub fn list_history_folder(
         .list_in_folder(folder, limit.unwrap_or(50))
 }
 
-/// Contextes de prompt (F15) — favoris d'abord.
+/// Prompt contexts (F15) — favorites first.
 #[tauri::command]
 pub fn list_contexts(
     state: State<'_, AppState>,
@@ -618,8 +622,8 @@ pub fn list_contexts(
     state.storage.lock().unwrap().list_contexts()
 }
 
-/// Crée (`id = None`) ou met à jour (`id = Some`) un contexte de prompt.
-/// Renvoie l'id de la ligne.
+/// Create (`id = None`) or update (`id = Some`) a prompt context.
+/// Returns the row id.
 #[tauri::command]
 pub fn save_context(
     state: State<'_, AppState>,
@@ -643,7 +647,7 @@ pub fn save_context(
     }
 }
 
-/// Supprime un contexte de prompt (F15).
+/// Delete a prompt context (F15).
 #[tauri::command]
 pub fn delete_context(state: State<'_, AppState>, id: i64) -> Result<(), String> {
     state
@@ -654,7 +658,7 @@ pub fn delete_context(state: State<'_, AppState>, id: i64) -> Result<(), String>
         .map_err(|e| format!("contexte : {e}"))
 }
 
-/// Bascule le statut favori d'un contexte (F15).
+/// Toggle the favorite status of a context (F15).
 #[tauri::command]
 pub fn set_context_favorite(
     state: State<'_, AppState>,
@@ -669,8 +673,8 @@ pub fn set_context_favorite(
         .map_err(|e| format!("contexte : {e}"))
 }
 
-/// Devices de calcul disponibles (F10) — CPU et GPU/iGPU détectés par
-/// le ggml de whisper.cpp (lié dans l'app).
+/// Available compute devices (F10) — CPU and GPU/iGPU detected by the
+/// ggml of whisper.cpp (linked in the app).
 #[tauri::command]
 pub fn list_devices() -> Vec<gpu::DeviceInfo> {
     gpu::list_devices()
@@ -681,22 +685,20 @@ pub fn get_config(state: State<'_, AppState>) -> Config {
     state.config.lock().unwrap().clone()
 }
 
-/// F8 : écrit un export au chemin choisi — le contenu (txt / md / srt /
-/// json) est construit **côté frontend**, qui détient les données du
-/// résultat affiché ; le Rust se charge uniquement de l'écriture du
-/// fichier (la destination vient du dialog d'enregistrement natif,
-/// `tauri-plugin-dialog`).
+/// F8: writes an export to the chosen path — the content (txt / md / srt /
+/// json) is built **on the frontend**, which holds the data of the
+/// displayed result; the Rust only handles writing the file (the
+/// destination comes from the native save dialog, `tauri-plugin-dialog`).
 #[tauri::command]
 pub fn save_export(path: String, content: String) -> Result<(), String> {
     std::fs::write(&path, content).map_err(|e| format!("écriture de l'export : {e}"))
 }
 
-/// F18 : `custom_models` est **propriétaire du backend** — seul
-/// `download_custom_model` l'ajoute, seul `delete_model` le retire.
-/// Le frontend étale une config qui peut être périmée (ex. un choix de
-/// modèle posé après un téléchargement) : la config entrante est
-/// enregistrée telle quelle, sauf ce champ, qui est reporté de l'état
-/// courant.
+/// F18: `custom_models` is **owned by the backend** — only
+/// `download_custom_model` adds to it, only `delete_model` removes from it.
+/// The frontend flattens a config that may be stale (e.g. a model choice
+/// made after a download): the incoming config is stored as-is, except
+/// this field, which is carried over from the current state.
 fn merge_owned_custom_models(current: &Config, mut incoming: Config) -> Config {
     incoming.custom_models = current.custom_models.clone();
     incoming
@@ -719,9 +721,9 @@ mod tests {
     use crate::models::ModelKind;
     use crate::storage::HistoryRecord;
 
-    /// F18 : une `set_config` du frontend (qui étale une config périmée —
-    /// ex. un choix de modèle posé après un téléchargement) ne doit pas
-    /// effacer `custom_models` : le champ est reporté de l'état courant.
+    /// F18: a `set_config` from the frontend (which flattens a stale config —
+    /// e.g. a model choice made after a download) must not wipe
+    /// `custom_models`: the field is carried over from the current state.
     #[test]
     fn set_config_preserves_custom_models() {
         let mut current = Config::default();
@@ -731,12 +733,12 @@ mod tests {
             name: "Modèle custom".into(),
             size_mb: 1000,
         });
-        // La config entrante (côté UI) ne le connaît pas : vide.
+        // The incoming config (UI side) doesn't know it: empty.
         let incoming = Config::default();
         let merged = merge_owned_custom_models(&current, incoming);
         assert_eq!(merged.custom_models.len(), 1);
         assert_eq!(merged.custom_models[0].id, "custom");
-        // Le reste de la config entrante est pris tel quel.
+        // The rest of the incoming config is taken as-is.
         assert_eq!(merged.language, Config::default().language);
     }
 
@@ -754,15 +756,15 @@ mod tests {
             transcription_json: json.map(str::to_string),
             summary_markdown: String::new(),
             folder_id: None,
-            // F14 : section complète (0 / durée) — le re-résumé ne
-            // re-tranche pas, il préserve ces bornes.
+            // F14: full section (0 / duration) — the re-summary does not
+            // re-slice, it preserves these bounds.
             section_start: 0.0,
             section_end: 42.0,
         }
     }
 
-    /// Ligne post-migration : le JSON est relisible — texte, segments et
-    /// langue reviennent tels quels (le re-résumé ne transcrit pas).
+    /// Post-migration row: the JSON is re-readable — text, segments and
+    /// language come back as-is (the re-summary does not transcribe).
     #[test]
     fn record_json_roundtrips() {
         let json = r#"{"text":"T1. T2.","segments":[{"start":0.0,"end":1.5,"text":"T1."}],"language":"fr"}"#;
@@ -773,8 +775,8 @@ mod tests {
         assert_eq!(tr.language, "fr");
     }
 
-    /// Ligne antérieure à la migration (pas de JSON) : repli sur le texte
-    /// seul — le re-résumé reste possible (le prompt ne lit que le texte).
+    /// Pre-migration row (no JSON): fallback to text only — the re-summary
+    /// stays possible (the prompt only reads the text).
     #[test]
     fn record_without_json_falls_back_to_text() {
         let tr = transcription_from_record(&rec(None)).expect("replis texte seul");
@@ -783,7 +785,7 @@ mod tests {
         assert_eq!(tr.language, "");
     }
 
-    /// JSON illisible : erreur explicite (pas de repli silencieux).
+    /// Unreadable JSON: explicit error (no silent fallback).
     #[test]
     fn record_corrupt_json_is_an_error() {
         assert!(transcription_from_record(&rec(Some("{pas du json"))).is_err());

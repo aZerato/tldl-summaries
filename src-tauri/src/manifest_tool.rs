@@ -1,20 +1,21 @@
-//! `tldl-manifest` : vérifie / injecte le manifest « Common-Controls v6 »
-//! (ressource PE `RT_MANIFEST`, type 24 / ID 1) d'un binaire Windows.
+//! `tldl-manifest`: checks / injects the "Common-Controls v6" manifest
+//! (PE resource `RT_MANIFEST`, type 24 / ID 1) of a Windows binary.
 //!
-//! Pourquoi : sur la cible GNU (MinGW), le manifest par défaut du CRT *n'*
-//! déclare pas `Microsoft.Windows.Common-Controls` 6.0.0.0. Sans ce manifest,
-//! Windows charge `comctl32` v5, qui ne contient pas `TaskDialogIndirect`
-//! (importé par la crate de dialogue `rfd`) → le processus meurt au chargement
-//! avec `STATUS_ENTRYPOINT_NOT_FOUND` (0xC0000139). Le linker GNU d'ici ne
-//! sait pas fusionner un manifest maison avec celui du CRT (merge `.rsrc`
-//! cassé, et pas de `--no-default-manifest`) : on corrige donc le PE *après*
-//! le lien, en remplaçant la ressource `RT_MANIFEST` par un manifest v6.
+//! Why: on the GNU target (MinGW), the CRT's default manifest *does not*
+//! declare `Microsoft.Windows.Common-Controls` 6.0.0.0. Without this
+//! manifest, Windows loads `comctl32` v5, which does not contain
+//! `TaskDialogIndirect` (imported by the `rfd` dialog crate) → the process
+//! dies at load with `STATUS_ENTRYPOINT_NOT_FOUND` (0xC0000139). The GNU
+//! linker here cannot merge a home-made manifest with the CRT's (broken
+//! `.rsrc` merge, and no `--no-default-manifest`): so the PE is fixed
+//! *after* linking, by replacing the `RT_MANIFEST` resource with a v6
+//! manifest.
 //!
-//! Usage :
+//! Usage:
 //!   tldl-manifest verify <exe>
 //!   tldl-manifest patch  <exe>
 //!
-//! Outil autonome (seule `std`), sans dépendance réseau.
+//! Standalone tool (`std` only), no network dependency.
 
 use std::env;
 use std::fs;
@@ -23,7 +24,7 @@ use std::process::exit;
 const RT_MANIFEST: u16 = 24;
 const MANIFEST_ID: u16 = 1;
 
-/// Manifest minimal qui active `comctl32` v6 (`TaskDialogIndirect`).
+/// Minimal manifest that enables `comctl32` v6 (`TaskDialogIndirect`).
 const V6_MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <assemblyIdentity type="win32" name="TL.Summaries" version="0.1.0.0" processorArchitecture="amd64"/>
@@ -62,13 +63,13 @@ fn parse(b: &[u8]) -> Result<(usize, u32, u32, Vec<Section>), String> {
         return Err("signature PE introuvable".into());
     }
     let num_sections = u16le(b, pe + 6) as usize;
-    // En-tête optionnel : commence à pe+24 (magic @ opt).
+    // Optional header: starts at pe+24 (magic @ opt).
     let opt = pe + 24;
     let magic = u16le(b, opt);
-    // Taille de l'en-tête optionnel : 0xF0 (PE32+, magic 0x20b) / 0xE0 (PE32, 0x10b).
+    // Optional header size: 0xF0 (PE32+, magic 0x20b) / 0xE0 (PE32, 0x10b).
     let opt_size: usize = if magic == 0x20b { 0xF0 } else { 0xE0 };
-    // DataDirectory : table de 16 entrées (8 o chacune). La Ressources est
-    // l'index 2. La table démarre à opt+0x70 (PE32+) / opt+0x58 (PE32).
+    // DataDirectory: table of 16 entries (8 bytes each). Resources is
+    // index 2. The table starts at opt+0x70 (PE32+) / opt+0x58 (PE32).
     let dd_base: usize = if magic == 0x20b { 0x70 } else { 0x58 };
     let rsrc_rva = u32le(b, opt + dd_base + 16);
     let rsrc_size = u32le(b, opt + dd_base + 20);
@@ -79,7 +80,7 @@ fn parse(b: &[u8]) -> Result<(usize, u32, u32, Vec<Section>), String> {
         let name = String::from_utf8_lossy(&b[s..s + 8])
             .trim_matches('\0')
             .to_string();
-        // En-tête de section : Name(8), VirtualSize(4) @+8, VirtualAddress(4)
+        // Section header: Name(8), VirtualSize(4) @+8, VirtualAddress(4)
         // @+0xC, SizeOfRawData(4) @+0x10, PointerToRawData(4) @+0x14.
         let vsize = u32le(b, s + 8);
         let va = u32le(b, s + 12);
@@ -90,7 +91,7 @@ fn parse(b: &[u8]) -> Result<(usize, u32, u32, Vec<Section>), String> {
     Ok((pe, rsrc_rva, rsrc_size, sections))
 }
 
-/// Position fichier d'un RVA (première section dont [va, va+vsize) le couvre).
+/// File position of an RVA (first section whose [va, va+vsize) covers it).
 fn rva_to_file(b: &[u8], sections: &[Section], rva: u32) -> Option<usize> {
     for s in sections {
         let end = s.va.wrapping_add(s.vsize.max(s.raw_size));
@@ -102,14 +103,14 @@ fn rva_to_file(b: &[u8], sections: &[Section], rva: u32) -> Option<usize> {
     None
 }
 
-/// Trouve l'entrée de données `RT_MANIFEST`/ID 1.
-/// Retourne (offset_to_data, size, pos_fichier_de_l_entrée_de_données).
+/// Finds the `RT_MANIFEST`/ID 1 data entry.
+/// Returns (offset_to_data, size, file position of the data entry).
 fn find_manifest_data(
     b: &[u8],
     sections: &[Section],
     rsrc_rva: u32,
 ) -> Option<(u32, u32, usize)> {
-    // Pas de ressource (DataDirectory vide) ou arborescence hors du fichier.
+    // No resource (empty DataDirectory) or tree out of the file.
     if rsrc_rva == 0 {
         return None;
     }
@@ -117,7 +118,7 @@ fn find_manifest_data(
     if base + 16 > b.len() {
         return None;
     }
-    // Racine : NumberOfNamedEntries @ +12, NumberOfIdEntries @ +14 ; entrées @ +16.
+    // Root: NumberOfNamedEntries @ +12, NumberOfIdEntries @ +14; entries @ +16.
     let (num_named, num_id) = (u16le(b, base + 12), u16le(b, base + 14));
     if num_named > 0x100 || num_id > 0x100 {
         return None;
@@ -137,7 +138,7 @@ fn find_manifest_data(
     if sub24 + 16 > b.len() {
         return None;
     }
-    // Sous-dossier type 24 : cherche l'ID 1 (feuille → entrée de données 16 o).
+    // Type 24 subdirectory: look for ID 1 (leaf → 16-byte data entry).
     let (nn24, nid24) = (u16le(b, sub24 + 12), u16le(b, sub24 + 14));
     if nn24 > 0x100 || nid24 > 0x100 {
         return None;
@@ -165,13 +166,13 @@ fn read_manifest_bytes(b: &[u8], sections: &[Section], rsrc_rva: u32) -> Option<
     let start = rva_to_file(b, sections, rsrc_rva.wrapping_add(off))?;
     let end = (start + size as usize).min(b.len());
     let raw = &b[start..end];
-    // Le manifest est généralement UTF-8 (ou UTF-16) ; on cherche les jetons
-    // caractéristiques dans les deux encodages.
+    // The manifest is usually UTF-8 (or UTF-16); we look for the
+    // characteristic tokens in both encodings.
     let ascii = String::from_utf8_lossy(raw);
     if !ascii.is_empty() && ascii.chars().all(|c| (c as u32) >= 0x20 || c == '\n' || c == '\r' || c == '\t') {
         return Some(ascii.into_owned());
     }
-    // Fallback : UTF-16LE.
+    // Fallback: UTF-16LE.
     let mut wide = String::new();
     for i in (0..raw.len() / 2 * 2).step_by(2) {
         wide.push(char::from_u32(u16le(raw, i) as u32).unwrap_or('\0'));
@@ -222,33 +223,33 @@ fn patch(data: &[u8], path: &str) {
     };
     let _ = off;
 
-    // Section qui porte l'arborescence de ressources (contient rsrc_rva).
+    // Section that carries the resource tree (contains rsrc_rva).
     let rsrc_sec = sections
         .iter()
         .find(|s| rsrc_rva >= s.va && rsrc_rva < s.va.wrapping_add(s.vsize.max(s.raw_size)))
         .unwrap();
     let rsrc_raw = rsrc_sec.raw as usize;
     let rsrc_raw_size = rsrc_sec.raw_size as usize;
-    let align = 4usize; // alignement fichier prudent (le plus bas commun)
+    let align = 4usize; // conservative file alignment (the lowest common)
 
     let my: &[u8] = V6_MANIFEST.as_bytes();
     let my_len = my.len();
 
-    // Position d'insertion = fin de la donnée brute de la section ressources.
+    // Insertion position = end of the resources section raw data.
     let p = rsrc_raw + rsrc_raw_size;
-    // RVA de la nouvelle donnée = fin de la section (avant l'insertion).
-    let new_offset_to_data = (p - rsrc_raw) as u32; // == ancienne raw_size (rsrc_rva == s.va)
+    // RVA of the new data = end of the section (before the insertion).
+    let new_offset_to_data = (p - rsrc_raw) as u32; // == old raw_size (rsrc_rva == s.va)
 
     let mut buf = data.to_vec();
-    // 1) Insère le manifest à la fin de la section `.rsrc`.
+    // 1) Insert the manifest at the end of the `.rsrc` section.
     buf.splice(p..p, my.iter().copied());
-    // 2) Redirige l'entrée de données vers la nouvelle donnée.
+    // 2) Redirect the data entry to the new data.
     w32le(&mut buf, data_entry, new_offset_to_data);
     w32le(&mut buf, data_entry + 4, my_len as u32);
-    // 3) Section `.rsrc` : grandit de my_len (arrondi à l'alignement fichier).
+    // 3) `.rsrc` section: grows by my_len (rounded to file alignment).
     let grow = (my_len + align - 1) / align * align;
     let sections_start = pe + 24 + u32le(data, pe + 8) as usize;
-    // (On réutilise la position de la section via son index : on la retrouve.)
+    // (We reuse the section's position via its index: we find it back.)
     let idx = sections
         .iter()
         .position(|s| s.raw as usize == rsrc_raw)
@@ -256,7 +257,7 @@ fn patch(data: &[u8], path: &str) {
     let s_off = sections_start + idx * 40;
     w32le(&mut buf, s_off + 16, (rsrc_raw_size + grow) as u32); // SizeOfRawData
     w32le(&mut buf, s_off + 12, (rsrc_sec.vsize + my_len as u32).max(rsrc_sec.vsize) as u32);
-    // 4) Toutes les sections dont la donnée brute démarre à >= p dérivent de grow.
+    // 4) All sections whose raw data starts at >= p are shifted by grow.
     for i in 0..sections.len() {
         let o = sections_start + i * 40;
         if sections[i].raw as usize >= p {
@@ -264,7 +265,7 @@ fn patch(data: &[u8], path: &str) {
             w32le(&mut buf, o + 20, (old + grow) as u32);
         }
     }
-    // 5) Écriture.
+    // 5) Write.
     if let Err(e) = fs::write(path, buf) {
         eprintln!("ERREUR : écriture de {} impossible : {}", path, e);
         exit(6);
@@ -275,7 +276,7 @@ fn patch(data: &[u8], path: &str) {
     );
 }
 
-/// Dump de diagnostic : en-têtes + arborescence des ressources.
+/// Diagnostic dump: headers + resource tree.
 fn dump(data: &[u8]) {
     let (pe, rsrc_rva, rsrc_size, sections) = match parse(data) {
         Ok(p) => p,

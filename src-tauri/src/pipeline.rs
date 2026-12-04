@@ -1,4 +1,4 @@
-//! Orchestration : sonde → WAV 16 kHz → ASR → LLM → sortie UI.
+//! Orchestration: probe → WAV 16 kHz → ASR → LLM → UI output.
 //! (docs/architecture.md §5)
 
 use std::path::PathBuf;
@@ -11,9 +11,9 @@ use crate::{asr, config::LlmProvider, diar, llm, media};
 pub struct Progress {
     /// "probe" | "convert" | "asr" | "diar" | "llm" | "done"
     pub step: String,
-    /// Position (secondes pour convert/asr, tokens pour llm, 0 sinon)
+    /// Position (seconds for convert/asr, tokens for llm, 0 otherwise)
     pub position: f64,
-    /// Durée/total de la même unité
+    /// Duration/total in the same unit
     pub total: f64,
 }
 
@@ -22,28 +22,28 @@ pub struct Progress {
 pub struct PipelineOutput {
     pub transcription: asr::Transcription,
     pub summary_markdown: String,
-    /// `Some` si le résumé est indisponible (modèle LLM absent — F4).
+    /// `Some` if the summary is unavailable (LLM model absent — F4).
     pub summary_error: Option<String>,
     pub asr_model: String,
     pub llm_model: String,
-    /// Device utilisé (F10) : ex. « CPU », « NVIDIA … ».
+    /// Device used (F10): e.g. "CPU", "NVIDIA …".
     pub device: String,
-    /// Note de bascule (F10) : `Some` si GPU demandé mais absent.
+    /// Fallback note (F10): `Some` if GPU requested but absent.
     pub device_note: Option<String>,
-    /// Chemin du fichier source (F13) : lecture dans le lecteur de la page
-    /// résultat (protocole asset Tauri).
+    /// Source file path (F13): read in the result page player (Tauri
+    /// asset protocol).
     pub file: String,
-    /// Durée du **fichier source** (sonde) — pas celle de la section.
+    /// Duration of the **source file** (probe) — not the section's.
     pub duration_secs: f64,
-    /// F14 : début de la section traitée, dans le fichier source (s).
-    /// `0` si le fichier complet a été traité.
+    /// F14: start of the processed section, in the source file (s).
+    /// `0` if the whole file was processed.
     pub section_start: f64,
-    /// F14 : fin de la section traitée, dans le fichier source (s).
-    /// `= duration_secs` si le fichier complet a été traité.
+    /// F14: end of the processed section, in the source file (s).
+    /// `= duration_secs` if the whole file was processed.
     pub section_end: f64,
-    /// F9 : note de dégradation de la diarisation — `Some` si les
-    /// intervenants sont indisponibles (modèle/ONNX Runtime absent — même
-    /// pattern que le résumé indisponible).
+    /// F9: diarization degradation note — `Some` if the speakers are
+    /// unavailable (model/ONNX Runtime absent — same pattern as the
+    /// unavailable summary).
     pub diar_error: Option<String>,
 }
 
@@ -52,34 +52,34 @@ pub struct PipelineOptions {
     pub llm_model: String,
     pub language: String,
     pub temperature: f32,
-    /// GPU résolu (F10) : `true` si le GPU est réellement utilisé.
+    /// Resolved GPU (F10): `true` if the GPU is actually used.
     pub use_gpu: bool,
-    /// LLM (F10) : `-1` = GPU (toutes couches), `0` = CPU.
+    /// LLM (F10): `-1` = GPU (all layers), `0` = CPU.
     pub n_gpu_layers: i32,
-    /// Nom du device résolu (F10) : ex. « CPU », « NVIDIA … ».
+    /// Name of the resolved device (F10): e.g. "CPU", "NVIDIA …".
     pub device: String,
-    /// Note de bascule (F10) : `Some` si GPU demandé mais absent.
+    /// Fallback note (F10): `Some` if GPU requested but absent.
     pub device_note: Option<String>,
-    /// Contexte de prompt utilisateur (F15) — n'agit que sur le **résumé
-    /// LLM** (la transcription reste fidèle à l'audio) ; vide = contexte
-    /// « rencontre ».
+    /// User prompt context (F15) — only affects the **LLM summary** (the
+    /// transcription stays faithful to the audio); empty = "meeting"
+    /// context.
     pub context_instructions: String,
-    /// F14 : section traitée — bornes **absolues** dans le fichier source
-    /// (secondes). `section_start = 0` et `section_end` = durée totale =
-    /// fichier complet.
+    /// F14: processed section — **absolute** bounds in the source file
+    /// (seconds). `section_start = 0` and `section_end` = total duration =
+    /// whole file.
     pub section_start: f64,
     pub section_end: f64,
-    /// F9 : séparation des intervenants activée (Réglages « Séparation »).
+    /// F9: speaker separation enabled (Settings "Separation").
     pub diarize: bool,
-    /// F9 : nombre d'intervenants forcé ; `0` = auto (détecté).
+    /// F9: forced speaker count; `0` = auto (detected).
     pub diar_speakers: u8,
-    /// F17 : provider LLM distant (OpenAI-compatible) — `None` = LLM local
-    /// (llama.cpp) par défaut. Opt-in « à ses risques » (le résumé transite
-    /// sur le réseau).
+    /// F17: remote LLM provider (OpenAI-compatible) — `None` = local LLM
+    /// (llama.cpp) by default. Opt-in "at your own risk" (the summary
+    /// transits over the network).
     pub llm_provider: Option<LlmProvider>,
 }
 
-/// Exécute le pipeline complet. `progress` est appelé à chaque étape.
+/// Runs the full pipeline. `progress` is called at each step.
 pub fn run(
     input: &str,
     opts: &PipelineOptions,
@@ -91,19 +91,20 @@ pub fn run(
         total: 0.0,
     });
 
-    // 1) Sonde du média (format, durée, pistes).
+    // 1) Media probe (format, duration, tracks).
     let info = media::probe(input).map_err(|e| format!("sonde média : {e}"))?;
     if !info.has_audio {
         return Err("aucune piste audio détectée dans ce fichier".into());
     }
 
-    // F14 : section traitée — bornes absolues dans le source, bornées à la
-    // durée sonde. Valeurs nulles / hors bornes = repli « fichier complet ».
+    // F14: processed section — absolute bounds in the source, clamped to
+    // the probed duration. Null / out-of-bounds values = "whole file"
+    // fallback.
     let (section_start, section_end) =
         effective_section(opts.section_start, opts.section_end, info.duration_secs)
             .ok_or_else(|| "section vide : le début doit précéder la fin".to_string())?;
 
-    // 2) → 4) sous dossier temporaire, nettoyé systématiquement (C1/C4).
+    // 2) → 4) under a temp folder, cleaned up systematically (C1/C4).
     let work = temp_dir()?;
     let wav = work.join("audio-16k.wav");
     let res = run_inner(input, &wav, info, opts, section_start, section_end, progress);
@@ -111,10 +112,10 @@ pub fn run(
     res
 }
 
-/// F14 : réduit la section demandée aux bornes du fichier et valide qu'elle
-/// est non vide. `end = 0` est le **sentinelle « tout »** (fin = durée du
-/// fichier) ; `start = 0` = début du fichier. Renvoie `(début, fin)` bornés,
-/// ou `None` si la section est vide / incohérente (fin ≤ début).
+/// F14: clamps the requested section to the file bounds and validates that
+/// it is non-empty. `end = 0` is the **"whole" sentinel** (end = file
+/// duration); `start = 0` = start of file. Returns clamped `(start, end)`,
+/// or `None` if the section is empty / incoherent (end ≤ start).
 fn effective_section(start: f64, end: f64, duration: f64) -> Option<(f64, f64)> {
     let s = start.clamp(0.0, duration);
     let e = if end <= 0.0 {
@@ -137,8 +138,8 @@ fn run_inner(
     section_end: f64,
     progress: &mut dyn FnMut(&Progress),
 ) -> Result<PipelineOutput, String> {
-    // 2) Conversion WAV PCM 16 kHz mono — **section** [start, end] seulement
-    //    (C5 : vidéo → audio dans l'app ; F14 : travail par section).
+    // 2) WAV PCM 16 kHz mono conversion — the **section** [start, end] only
+    //    (C5: video → audio in the app; F14: section work).
     let section_dur = section_end - section_start;
     progress(&Progress {
         step: "convert".into(),
@@ -153,11 +154,11 @@ fn run_inner(
         total: section_dur,
     });
 
-    // 3) Transcription (whisper.cpp) — la WAV porte **la section**, donc les
-    //    horodatages émis sont relatifs à la section (0-based). On les
-    //    décale de `section_start` pour qu'ils restent **alignés sur le
-    //    fichier source** : le lecteur de la page Résultat (F13, qui lit le
-    //    source) saute au bon endroit sans modification.
+    // 3) Transcription (whisper.cpp) — the WAV carries **the section**, so
+    //    the emitted timestamps are relative to the section (0-based). We
+    //    shift them by `section_start` so they stay **aligned on the
+    //    source file**: the result page player (F13, which reads the
+    //    source) jumps to the right spot with no modification.
     let mut tr = asr::transcribe(
         wav,
         &asr::AsrConfig {
@@ -174,8 +175,8 @@ fn run_inner(
         },
     )
     .map_err(|e| format!("ASR : {e}"))?;
-    // 3b) F9 : diarisation — **avant** le décalage de section (la WAV porte la
-    //     section : bornes 0-based), sur la même WAV que l'ASR.
+    // 3b) F9: diarization — **before** the section offset (the WAV carries
+    //     the section: 0-based bounds), on the same WAV as the ASR.
     let (speakers, diar_error) = if opts.diarize {
         let bounds: Vec<(f64, f64)> =
             tr.segments.iter().map(|s| (s.start, s.end)).collect();
@@ -190,19 +191,20 @@ fn run_inner(
         seg.end += section_start;
     }
 
-    // 4) Résumé (F4) — LLM local (llama.cpp) **ou** provider distant (F17).
-    //    Dégradation gracie si le modèle local est absent : la transcription
-    //    reste utilisable (chaque modèle est indépendant et opt-in).
+    // 4) Summary (F4) — local LLM (llama.cpp) **or** remote provider (F17).
+    //    Graceful degradation if the local model is absent: the
+    //    transcription stays usable (each model is independent and
+    //    opt-in).
     let llm_model_out = match &opts.llm_provider {
-        // F17 : c'est le modèle **côté provider** qui produit le résumé.
+        // F17: it is the **provider-side** model that produces the summary.
         Some(p) => p.model.clone(),
         None => opts.llm_model.clone(),
     };
     let (summary_markdown, summary_error) = match &opts.llm_provider {
-        // F17 : provider distant (OpenAI-compatible) — opt-in « à ses
-        // risques » (le prompt + le résumé transitent sur le réseau). Pas de
-        // fichier local : une erreur (réseau, HTTP, réponse vide) passe en
-        // bannière, même pattern que le LLM absent (F4).
+        // F17: remote provider (OpenAI-compatible) — opt-in "at your own
+        // risk" (prompt + summary transit over the network). No local file:
+        // an error (network, HTTP, empty response) goes to the banner, same
+        // pattern as the absent LLM (F4).
         Some(p) => {
             let cfg = llm::LlmConfig {
                 model: p.model.clone(),
@@ -210,7 +212,7 @@ fn run_inner(
                 max_tokens: 1024,
                 provider: Some(p.clone()),
             };
-            let r = llm::summarize(&tr, &cfg, &opts.context_instructions, opts.n_gpu_layers, &mut |pos, max| {
+            let r = llm::summarize(&tr, &cfg, &opts.context_instructions, &opts.language, opts.n_gpu_layers, &mut |pos, max| {
                 progress(&Progress {
                     step: "llm".into(),
                     position: pos as f64,
@@ -222,7 +224,7 @@ fn run_inner(
                 Err(e) => (String::new(), Some(e)),
             }
         }
-        // LLM local (llama.cpp) — valeur par défaut (100 % local).
+        // Local LLM (llama.cpp) — default (100% local).
         None => {
             if !crate::models::model_path(crate::models::ModelKind::Llm, &opts.llm_model)
                 .exists()
@@ -236,16 +238,16 @@ fn run_inner(
                     )),
                 )
             } else {
-                // Dégradation gracie : une erreur LLM (chargement,
-                // dépassement de contexte, GGUF corrompu) ne doit pas faire
-                // perdre la transcription — le résumé passe en bannière.
+                // Graceful degradation: an LLM error (load, context
+                // overflow, corrupt GGUF) must not lose the transcription —
+                // the summary goes to the banner.
                 let cfg = llm::LlmConfig {
                     model: opts.llm_model.clone(),
                     temperature: opts.temperature,
                     max_tokens: 1024,
                     provider: None,
                 };
-                let r = llm::summarize(&tr, &cfg, &opts.context_instructions, opts.n_gpu_layers, &mut |pos, max| {
+                let r = llm::summarize(&tr, &cfg, &opts.context_instructions, &opts.language, opts.n_gpu_layers, &mut |pos, max| {
                     progress(&Progress {
                         step: "llm".into(),
                         position: pos as f64,
@@ -271,8 +273,8 @@ fn run_inner(
         summary_markdown,
         summary_error,
         asr_model: opts.asr_model.clone(),
-        // F17 : le modèle rapporté est celui qui a produit le résumé —
-        // l'id du provider si actif, sinon l'id local.
+        // F17: the reported model is the one that produced the summary —
+        // the provider's id if active, otherwise the local id.
         llm_model: llm_model_out,
         device: opts.device.clone(),
         device_note: opts.device_note.clone(),
@@ -284,14 +286,14 @@ fn run_inner(
     })
 }
 
-/// F9 : diarisation de la transcription — `None` si non activée (géré par
-/// l'appelant). Sinon : lecture des échantillons de la WAV (la **section**),
-/// embeddings ONNX + clustering en Rust, majorité des fenêtres par segment.
+/// F9: diarization of the transcription — `None` if not enabled (handled
+/// by the caller). Otherwise: reads the WAV samples (the **section**),
+/// ONNX embeddings + clustering in Rust, majority of windows per segment.
 ///
-/// Dégradation gracie (F9, même pattern que le LLM absent — F4) : modèle
-/// absent (F11 opt-in), ONNX Runtime indisponible ou inférence en échec →
-/// pas d'intervenant, aucun impact transcription ni résumé ; la raison est
-/// renvoyée (`diar_error`) pour la bannière de la page résultat.
+/// Graceful degradation (F9, same pattern as the absent LLM — F4): model
+/// absent (F11 opt-in), ONNX Runtime unavailable or inference failing →
+/// no speaker, no impact on transcription or summary; the reason is
+/// returned (`diar_error`) for the result page banner.
 fn run_diarization(
     wav: &std::path::Path,
     bounds: &[(f64, f64)],
@@ -326,9 +328,9 @@ fn run_diarization(
         Ok(d) => d,
         Err(e) => return (vec![None; bounds.len()], Some(e)),
     };
-    // F9 : 0 = auto (le nombre est **détecté** — creux de la courbe de
-    // fusion + effondrement, `diar::auto_k`) ; N = forçage : exactement
-    // N clusters (le choix explicite de l'utilisateur fait foi).
+    // F9: 0 = auto (the count is **detected** — trough of the merge curve +
+    // collapse, `diar::auto_k`); N = forcing: exactly N clusters (the
+    // user's explicit choice prevails).
     let mode = if opts.diar_speakers == 0 {
         diar::ClusterMode::Auto
     } else {
@@ -353,21 +355,24 @@ fn run_diarization(
     }
 }
 
-/// Re-résumé sans re-transcription (F15/F16) : seule l'étape **LLM** est
-/// relancée, sur une transcription existante (réutilisée à l'identique —
-/// pas de sonde, pas de conversion, pas d'ASR).
+/// Re-summary without re-transcription (F15/F16): only the **LLM** step is
+/// re-run, on an existing transcription (reused as-is — no probe, no
+/// conversion, no ASR).
 ///
-/// `context_instructions` : contexte de prompt (F15) — n'agit que sur le
-/// résumé, jamais sur la transcription. `n_gpu_layers` : offload GPU (F10).
-/// `progress` : reçoit les étapes « llm » puis « done » (même protocole que
-/// `run` — la barre de progression de l'import s'en sert).
+/// `context_instructions`: prompt context (F15) — only affects the
+/// summary, never the transcription. `language`: auto / fr / en —
+/// drives the summary prompt (F20), as in `run`. `n_gpu_layers`: GPU
+/// offload (F10).
+/// `progress`: receives the "llm" then "done" steps (same protocol as
+/// `run` — the import progress bar uses it).
 pub fn re_summary(
     transcription: &asr::Transcription,
     llm_model: &str,
     temperature: f32,
     context_instructions: &str,
+    language: &str,
     n_gpu_layers: i32,
-    // F17 : provider LLM distant — `None` = LLM local (llama.cpp).
+    // F17: remote LLM provider — `None` = local LLM (llama.cpp).
     llm_provider: Option<&LlmProvider>,
     progress: &mut dyn FnMut(&Progress),
 ) -> Result<String, String> {
@@ -376,9 +381,9 @@ pub fn re_summary(
         position: 0.0,
         total: 0.0,
     });
-    // Le résumé est l'unique produit ici : une erreur LLM (modèle absent,
-    // chargement, crash, réseau) est renvoyée telle quelle — pas de repli
-    // possible (la transcription d'origine reste intacte dans l'historique).
+    // The summary is the only product here: an LLM error (model absent,
+    // load, crash, network) is returned as-is — no fallback possible (the
+    // original transcription stays intact in the history).
     let (model, provider) = match llm_provider {
         Some(p) => (p.model.clone(), Some(p.clone())),
         None => (llm_model.to_string(), None),
@@ -393,6 +398,7 @@ pub fn re_summary(
         transcription,
         &cfg,
         context_instructions,
+        language,
         n_gpu_layers,
         &mut |pos, max| {
             progress(&Progress {
@@ -414,10 +420,10 @@ pub fn re_summary(
 mod e2e {
     use super::*;
 
-    /// E2E F3 : pipeline complet (sonde → WAV → whisper → LLM-gated).
+    /// E2E F3: full pipeline (probe → WAV → whisper → LLM-gated).
     ///
-    /// Exige `TLDL_E2E_INPUT` (fichier média) ; sinon ignoré.
-    /// `TLDL_FFMPEG_DIR` pour le FFmpeg embarqué.
+    /// Requires `TLDL_E2E_INPUT` (media file); otherwise ignored.
+    /// `TLDL_FFMPEG_DIR` for the bundled FFmpeg.
     #[test]
     fn pipeline_e2e() {
         let input = std::env::var("TLDL_E2E_INPUT").unwrap_or_default();
@@ -440,10 +446,10 @@ mod e2e {
                 context_instructions: String::new(),
                 section_start: 0.0,
                 section_end: 0.0,
-                // F9 : inactif ici — pas de modèle d'intervenants attendu.
+                // F9: inactive here — no speaker model expected.
                 diarize: false,
                 diar_speakers: 0,
-                // F17 : LLM local ici (le provider distant est opt-in UI).
+                // F17: local LLM here (the remote provider is UI opt-in).
                 llm_provider: None,
             },
             &mut progress,
@@ -474,10 +480,10 @@ mod e2e {
 mod serde_tests {
     use super::*;
 
-    /// Contrat de fil : les types retournés au frontend s'écrivent en
-    /// `camelCase` (Tauri ne convertit que les arguments des commandes, pas
-    /// les retours). Le frontend lit `summaryMarkdown`, `durationSecs`, … —
-    /// pas les champs snake_case.
+    /// Wire contract: the types returned to the frontend are written in
+    /// `camelCase` (Tauri only converts command arguments, not the
+    /// returns). The frontend reads `summaryMarkdown`, `durationSecs`, … —
+    /// not the snake_case fields.
     #[test]
     fn pipeline_output_keys_are_camel_case() {
         let out = PipelineOutput {
@@ -512,17 +518,17 @@ mod serde_tests {
         assert_eq!(v["deviceNote"], serde_json::Value::Null);
         assert_eq!(v["file"], "media.wav");
         assert_eq!(v["durationSecs"], 42.0);
-        // F14 : la section s'écrit bien au fil en camelCase.
+        // F14: the section is indeed written on the wire in camelCase.
         assert_eq!(v["sectionStart"], 0.0);
         assert_eq!(v["sectionEnd"], 42.0);
-        // F9 : l'intervenante du segment passe au fil en camelCase, et la
-        // note de dégradation aussi.
+        // F9: the segment's speaker goes on the wire in camelCase, and so
+        // does the degradation note.
         assert_eq!(
             v["transcription"]["segments"][0]["speaker"],
             "Intervenante 1"
         );
         assert_eq!(v["diarError"], serde_json::Value::Null);
-        // Les champs snake_case ne doivent pas apparaître au fil.
+        // The snake_case fields must not appear on the wire.
         for k in [
             "summary_markdown",
             "summary_error",
@@ -547,27 +553,27 @@ mod serde_tests {
 mod section_tests {
     use super::*;
 
-    /// F14 : la section demandée est bornée à la durée du fichier et validée
-    /// (non vide). `0`/`0` = « tout » → repli fichier complet.
+    /// F14: the requested section is clamped to the file duration and
+    /// validated (non-empty). `0`/`0` = "whole" → whole-file fallback.
     #[test]
     fn effective_section_bounds_and_validates() {
-        // Fichier complet (valeurs nulles).
+        // Whole file (null values).
         assert_eq!(effective_section(0.0, 0.0, 100.0), Some((0.0, 100.0)));
-        // Section classique.
+        // Regular section.
         assert_eq!(effective_section(30.0, 60.0, 100.0), Some((30.0, 60.0)));
-        // Section qui déborde la fin du fichier : bornée à la durée.
+        // Section that overruns the end of the file: clamped to the duration.
         assert_eq!(effective_section(30.0, 500.0, 100.0), Some((30.0, 100.0)));
-        // Début négatif : borné à 0.
+        // Negative start: clamped to 0.
         assert_eq!(effective_section(-5.0, 60.0, 100.0), Some((0.0, 60.0)));
-        // Section vide (fin ≤ début) : refus.
+        // Empty section (end ≤ start): refused.
         assert_eq!(effective_section(60.0, 30.0, 100.0), None);
         assert_eq!(effective_section(30.0, 30.0, 100.0), None);
-        // Fichier de durée 0 : toute section est vide.
+        // File of duration 0: any section is empty.
         assert_eq!(effective_section(0.0, 0.0, 0.0), None);
     }
 
-    /// F14 : les segments (relatifs à la section, 0-based) sont décalés de
-    /// `start` pour rester alignés sur le fichier source.
+    /// F14: the segments (relative to the section, 0-based) are offset by
+    /// `start` to stay aligned on the source file.
     #[test]
     fn segments_are_offset_by_section_start() {
         let mut tr = asr::Transcription {
@@ -590,7 +596,7 @@ mod section_tests {
     }
 }
 
-/// Dossier temporaire de travail (WAV intermédiaire), effacé à la fin.
+/// Working temp folder (intermediate WAV), erased at the end.
 fn temp_dir() -> Result<PathBuf, String> {
     let id = SystemTime::now()
         .duration_since(UNIX_EPOCH)

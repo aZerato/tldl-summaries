@@ -1,62 +1,66 @@
-# TL;DL — Documentation du projet
+# TL;DL — Project documentation
 
-**TL;DL** (Too Long; Didn't Listen) — application **crossplateforme**
-(Windows / macOS / Linux) : on lui passe un fichier **audio ou vidéo**
-(rencontre, entretien, réunion, podcast…), elle produit la **version
-synthétisée** — **transcription** + **résumé structuré** — grâce à des
-**modèles IA 100 % locaux** : pas d'Internet, pas de cloud, confidentialité
-garantie.
+**TL;DL** (Too Long; Didn't Listen) — **cross-platform** application
+(Windows / macOS / Linux): you feed it an **audio or video file**
+(meeting, interview, team sync, podcast…) and it produces the
+**summarized version** — **transcription** + **structured summary** —
+using **100 % local AI models**: no Internet, no cloud, guaranteed
+confidentiality.
 
-> Ces fichiers sont la **référence vivante** du projet : à chaque décision ou
-> fonctionnalité arrêtée, les documents sont mis à jour. Les choix majeurs
-> sont tracés en ADR avec un statut.
+> These files are the **living reference** of the project: every time a
+> decision or a feature is finalized, the documents are updated. The key
+> choices are tracked as ADRs with a status.
 
-_Dernière mise à jour : 01/12/2026_
+_Last updated: 2026-12-03_
 
 ## Index
 
-| Document | Contenu |
+| Document | Contents |
 |---|---|
-| [architecture.md](architecture.md) | Contraintes, stack technique, structure du dépôt, pipeline, décisions (ADR) |
-| [features.md](features.md) | Fonctionnalités : MVP + roadmap, critères d'acceptation, statuts |
-| [models.md](models.md) | Modèles IA : tailles, quantifications, profils matériels, valeurs par défaut |
+| [architecture.md](architecture.md) | Constraints, tech stack, repo layout, pipeline, decisions (ADR) |
+| [features.md](features.md) | Features: MVP + roadmap, acceptance criteria, statuses |
+| [models.md](models.md) | AI models: sizes, quantizations, hardware profiles, default values |
 
-## Statuts
+## Statuses
 
-| Badge | Sens |
+| Badge | Meaning |
 |---|---|
-| ✅ | Fait / décidé |
-| 🔧 | En cours |
-| 📋 | À faire |
-| ⏳ | À valider (recommandation posée, pas encore arrêtée) |
-| 💡 | Idée (backlog) |
+| ✅ | Done / decided |
+| 🔧 | In progress |
+| 📋 | To do |
+| ⏳ | To validate (recommendation put forward, not yet finalized) |
+| 💡 | Idea (backlog) |
 
-## État du projet
+## Project status
 
-- **Phase** : post-MVP — MVP (F1→F6 + F11) fait ; **F1/F2/F5/F6/F7/F10/
-  F13/F14/F15/F16/F19 validés dans l'app**
-- **En cours (🔧)** : F3 (FR correct sur 3 profils de débit/bruit — à
-  valider, l'audio de bench est EN)
-- **Fait (✅) cette itération** : **F12** (bench CPU + GPU — matrice
-  5 / 10 / 30 min, models.md §6), **F4** (< 60 s / 10 min **atteint sur
-  GPU** : 12,7 s sur RTX 4070 Ti SUPER ; 246,5 s sur CPU — viable mais
-  lent), **F9** (diarisation — **gardée, off par défaut** : bench F12,
-  les 3 modèles échouent sur les 2 voix du dialogue boulangerie —
-  limite modèle/données, models.md §7), **F8** (export)
-- **En code (à valider dans l'app)** : **F17** (LLM distant — provider
-  OpenAI-compatible, opt-in « à ses risques ») + **F18** (modèle hors
-  catalogue via URL) — « Mode avancé » de la page Configuration
-- **À faire** : F12 — autres modèles ASR (F11 opt-in)
-- **Choix arrêtés** : Tauri 2 + Rust · whisper.cpp · **llama.cpp intégré**
-  (processus unique, 100 % portable) · FFmpeg embarqué · cible machine
-  « Équilibrée » 16 Go
-- **MVP** : import média → conversion vidéo→audio → transcription → résumé,
-  double-vue (transcription + résumé), page « Configuration »,
-  récupération des
-  modèles (opt-in)
-- **UI** : refonte visuelle du 19/11/2026 — fond sombre quasi inchangé,
-  accent orange unique (`src/index.css`)
-- **Prochaine étape** : validation dans l'app de F17/F18 (mode avancé)
-  ; build macOS Apple Silicon (C2) **en pause** — le code est prêt, la
-  build doit se faire sur un Mac (pas de Mac dispo pour l'instant) ;
-  optionnel : autres modèles ASR (F11) pour compléter models.md
+- **Phase**: post-MVP — MVP (F1→F6 + F11) done; **F1/F2/F5/F6/F7/F10/
+  F13/F14/F15/F16/F19 validated in the app**
+- **In progress (🔧)**: F3 (correct FR on 3 speech-rate/noise profiles — to
+  validate, the bench audio is EN)
+- **Done (✅) this iteration**: **F12** (CPU + GPU bench — 5 / 10 / 30 min
+  matrix, models.md §6), **F4** (< 60 s / 10 min **reached on
+  GPU**: 12.7 s on RTX 4070 Ti SUPER; 246.5 s on CPU — viable but
+  slow), **F9** (diarization — **kept, off by default**: F12 bench,
+  the 3 models all fail on the 2 voices of the bakery dialogue —
+  model/data limit, models.md §7), **F8** (export)
+- **In code (to validate in the app)**: **F17** (remote LLM —
+  OpenAI-compatible provider, opt-in "at your own risk") + **F18**
+  (model outside the catalog via URL) — `Mode avancé` on the
+  Configuration page, **F20** (multilingual FR/EN — `config.language`
+  drives the interface, the ASR bias and the summary prompt; auto →
+  FR interface by default)
+- **To do**: F12 — other ASR models (F11 opt-in)
+- **Finalized choices**: Tauri 2 + Rust · whisper.cpp · **llama.cpp integrated**
+  (single process, 100 % portable) · bundled FFmpeg · `Équilibré` 16 GB
+  machine target
+- **MVP**: media import → video→audio conversion → transcription → summary,
+  dual view (transcription + summary), "Configuration" page,
+  model retrieval
+  (opt-in)
+- **UI**: visual redesign of 2026-11-19 — dark background nearly unchanged,
+  single orange accent (`src/index.css`)
+- **Next step**: in-app validation of F17/F18 (advanced mode)
+  and F20 (multilingual); macOS Apple Silicon build (C2) **on hold** — the
+  code is ready, the build has to run on a Mac (no Mac available
+  for now); optional: other ASR models (F11) to complete
+  models.md

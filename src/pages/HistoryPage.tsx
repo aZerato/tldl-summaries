@@ -13,19 +13,20 @@ import {
   toOutput,
 } from "../api/tauri";
 import type { Folder, HistoryRecord, PipelineOutput } from "../types";
+import { isDefaultContext, useT, type T } from "../i18n";
 
 interface Props {
-  /** F15/F16 : le résultat + l'enregistrement ouvert (re-résumé, résumés
-   *  par contexte). */
+  /** F15/F16: the result + the opened recording (re-summary, per-context
+   *  summaries). */
   onOpen: (result: PipelineOutput, rec: HistoryRecord) => void;
 }
 
-/** F7/F15 : un groupe par fichier — la transcription est commune, les
- *  lignes sont les variantes de résumé (contexte + date) ; clic = ouvrir. */
+/** F7/F15: one group per file — the transcription is common, the
+ *  rows are the summary variants (context + date); click = open. */
 interface FileGroup {
   file: string;
   baseName: string;
-  /** Enregistrements, plus récents en premier. */
+  /** Recordings, most recent first. */
   rows: HistoryRecord[];
 }
 
@@ -33,19 +34,23 @@ function fmtDate(epoch: number): string {
   return new Date(epoch * 1000).toLocaleString();
 }
 
-function fmtDur(secs: number): string {
-  const m = Math.floor(secs / 60);
-  const s = Math.round(secs % 60);
-  return m > 0 ? `${m} min ${s} s` : `${s} s`;
+// Duration « X min Y s » / « Y s » — translated (F20); `t` = the function
+// of the current page.
+function makeFmtDur(t: T) {
+  return (secs: number): string => {
+    const m = Math.floor(secs / 60);
+    const s = Math.round(secs % 60);
+    return m > 0 ? t("common.minSecs", { m, s }) : t("common.secs", { s });
+  };
 }
 
 function baseName(p: string): string {
   return p.split(/[\\/]/).filter(Boolean).pop() ?? p;
 }
 
-// Les enregistrements arrivent plus récents d'abord (`list_history_folder`
-// / `search_history` triés) ; les groupes sont ordonnés de même (le plus
-// récent d'abord).
+// The recordings arrive most recent first (`list_history_folder`
+// / `search_history` sorted); the groups are ordered the same (the most
+// recent first).
 function groupByFile(rows: HistoryRecord[]): FileGroup[] {
   const byFile = new Map<string, HistoryRecord[]>();
   for (const r of rows) {
@@ -65,54 +70,56 @@ function groupByFile(rows: HistoryRecord[]): FileGroup[] {
     .sort((a, b) => b.rows[0].created - a.rows[0].created);
 }
 
-/** F19 : glissée en cours de geste (avant/après le seuil de mouvement).
- *  `kind` : une ligne (un résumé) ou un GROUPE (tous les résumés d'un même
- *  fichier). `started` = le seuil de mouvement est franchi (vraie glissée). */
+/** F19: drag in progress of the gesture (before/after the movement threshold).
+ *  `kind`: a row (one summary) or a GROUP (all the summaries of the same
+ *  file). `started` = the movement threshold is crossed (real drag). */
 type Grab =
   | { kind: "record"; rec: HistoryRecord; x0: number; y0: number; started: boolean }
   | { kind: "file"; file: string; x0: number; y0: number; started: boolean };
 
-/** `null` = « Sans dossier » (l'état par défaut du rangement — F19). */
+/** `null` = « Sans dossier » (the default state of filing — F19). */
 export default function HistoryPage({ onOpen }: Props) {
+  const t = useT();
+  const fmtDur = makeFmtDur(t);
   const [rows, setRows] = useState<HistoryRecord[] | null>(null);
   const [folders, setFolders] = useState<Folder[] | null>(null);
-  // F19 : le dossier « ouvert » (`null` = « Sans dossier »).
+  // F19: the "open" folder (`null` = « Sans dossier »).
   const [view, setView] = useState<number | null>(null);
   const [query, setQuery] = useState("");
   const [opening, setOpening] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // F19 : drag & drop par POINTUEUR (pression + déplacement + relâche) —
-  // découplé du dépôt de fichiers OS (F1, `dragDropEnabled` natif de wry) :
-  // sous WebView2/Windows, les événements de drag HTML5 sont interceptés par
-  // la cible native (IDropTarget/RegisterDragDrop) avant d'atteindre la page
-  // (dragover/drop ne partent plus) ; les événements de POINTUEUR, eux, non.
-  // Le glisser-déposer F19 (ligne / groupe → dossier) est donc piloté par
-  // pointeur, sans HTML5 DnD, et le F1 (dépôt de fichiers OS) reste natif.
-  //   - `drag` : la glissée active (rendue = ghost + surbrillance de cible)
-  //   - `dropOver` : cible sous le pointeur (id dossier, `"none"`, `null`)
+  // F19: drag & drop by POINTER (press + move + release) —
+  // decoupled from the OS file drop (F1, wry's native `dragDropEnabled`):
+  // under WebView2/Windows, the HTML5 drag events are intercepted by the
+  // native target (IDropTarget/RegisterDragDrop) before reaching the page
+  // (dragover/drop no longer fire); POINTER events, on the other hand, do.
+  // The F19 drag & drop (row / group → folder) is therefore driven by
+  // pointer, no HTML5 DnD, and F1 (OS file drop) stays native.
+  //   - `drag`: the active drag (rendered = ghost + target highlight)
+  //   - `dropOver`: target under the pointer (folder id, `"none"`, `null`)
   const [drag, setDrag] = useState<Grab | null>(null);
   const [dropOver, setDropOver] = useState<number | "none" | null>(null);
-  // Geste en cours (partagé par les handlers de pointeur de `window`) — ref.
+  // Gesture in progress (shared by the pointer handlers of `window`) — ref.
   const grabRef = useRef<Grab | null>(null);
-  // Dernier point (positionner le ghost au 1er rendu, sans re-rendu/move).
+  // Last point (position the ghost on the first render, without re-render/move).
   const lastPointRef = useRef({ x: 0, y: 0 });
   const ghostRef = useRef<HTMLDivElement | null>(null);
-  // Actions fraîches (doMove/doMoveGroup/open) pour les handlers de `window`
-  // (montés une fois) — évite les fermetures obsolètes sur `query`/`view`.
+  // Fresh actions (doMove/doMoveGroup/open) for the `window` handlers
+  // (mounted once) — avoids stale closures on `query`/`view`.
   const actionsRef = useRef({ doMove, doMoveGroup, open });
-  // F19 : création rapide d'un dossier (nom en cours de saisie).
+  // F19: quick creation of a folder (name being typed).
   const [newName, setNewName] = useState("");
-  // Suppressions (pas de `confirm` natif — pas fiable sous le webview
-  // Tauri 2) : `toDelete`/`toDeleteFolder` posés = boîte ouverte.
+  // Deletions (no native `confirm` — not reliable under the Tauri 2
+  // webview): `toDelete`/`toDeleteFolder` set = dialog open.
   const [toDelete, setToDelete] = useState<HistoryRecord | null>(null);
   const [toDeleteFolder, setToDeleteFolder] = useState<Folder | null>(null);
 
   const searching = query.trim().length > 0;
 
-  // Recharge la liste des lignes du dossier ouvert + le catalogue des
-  // dossiers (comptes par dossier) — sans debounce ; à appeler après
-  // chaque mutation (création/suppression de dossier, déplacement,
-  // suppression de ligne).
+  // Reloads the row list of the open folder + the folder catalog
+  // (counts per folder) — no debounce; to be called after
+  // each mutation (folder creation/deletion, move,
+  // row deletion).
   function refresh() {
     listFolders()
       .then(setFolders)
@@ -135,9 +142,9 @@ export default function HistoryPage({ onOpen }: Props) {
     }
   }
 
-  // Chargement au montage + à chaque changement : contenu du dossier
-  // ouvert, recherche plein texte (F7 — globale, tous dossiers) et
-  // catalogue des dossiers (comptes). Debounce 300 ms.
+  // Loading at mount + at each change: content of the open
+  // folder, full text search (F7 — global, all folders) and
+  // folder catalog (counts). Debounce 300 ms.
   useEffect(() => {
     if (!searching) {
       refresh();
@@ -147,9 +154,9 @@ export default function HistoryPage({ onOpen }: Props) {
     return () => clearTimeout(t);
   }, [query, view]);
 
-  // Actions fraîches pour les handlers de pointeur de `window` (ci-dessous) :
-  // `doMove`/`doMoveGroup`/`open` sont recréés à chaque rendu (closures sur
-  // `query`/`view`/`opening`) — on les pointe toujours vers les dernières.
+  // Fresh actions for the pointer handlers of `window` (below):
+  // `doMove`/`doMoveGroup`/`open` are recreated on each render (closures on
+  // `query`/`view`/`opening`) — they always point to the latest.
   useEffect(() => {
     actionsRef.current = { doMove, doMoveGroup, open };
   });
@@ -179,7 +186,7 @@ export default function HistoryPage({ onOpen }: Props) {
     }
   }
 
-  // F19 : déplacement (glisser-déposer ou sélecteur) — vers un dossier, ou
+  // F19: move (drag & drop or selector) — to a folder, or
   // « Sans dossier » (`null`).
   async function doMove(id: number, fid: number | null) {
     try {
@@ -190,8 +197,8 @@ export default function HistoryPage({ onOpen }: Props) {
     }
   }
 
-  // F19 : déplacement d'un GROUPE — tous les résumés d'un même fichier
-  // (même transcription) d'un seul coup (atomique côté Rust).
+  // F19: move of a GROUP — all the summaries of the same file
+  // (same transcription) at once (atomic on the Rust side).
   async function doMoveGroup(file: string, fid: number | null) {
     try {
       await moveFileToFolder(file, fid);
@@ -201,19 +208,20 @@ export default function HistoryPage({ onOpen }: Props) {
     }
   }
 
-  // ── F19 : drag & drop par POINTUEUR (pression + déplacement + relâche) ──
+  // ── F19: drag & drop by POINTER (press + move + release) ──
   //
-  // Découplé du dépôt de fichiers OS (F1, `dragDropEnabled: true` natif de
-  // wry) : sous WebView2/Windows, la cible native (IDropTarget /
-  // RegisterDragDrop) intercepte les événements de drag HTML5 (dragover /
-  // drop) avant la page — d'où un drag HTML5 qui « ne part pas » à la page.
-  // Les événements de POINTUEUR (pointerdown/pointermove/pointerup), eux, ne
-  // le sont pas : on pilote donc le glisser-déposer F19 par pointeur, sans
-  // HTML5 DnD, et le F1 (dépôt de fichiers OS) reste natif.
+  // Decoupled from the OS file drop (F1, wry's native
+  // `dragDropEnabled: true`): under WebView2/Windows, the native target
+  // (IDropTarget / RegisterDragDrop) intercepts the HTML5 drag events
+  // (dragover / drop) before the page — hence an HTML5 drag that "does
+  // not start" on the page. POINTER events
+  // (pointerdown/pointermove/pointerup), on the other hand, are not
+  // intercepted: F19's drag & drop is therefore driven by pointer, no
+  // HTML5 DnD, and F1 (OS file drop) stays native.
   //
-  // Cible de drop : l'élément `[data-folder-id]` sous le pointeur
-  // (« Sans dossier » = `data-folder-id="none"`). `elementFromPoint` est
-  // indifférent au ghost (il a `pointer-events: none`).
+  // Drop target: the `[data-folder-id]` element under the pointer
+  // (« Sans dossier » = `data-folder-id="none"`). `elementFromPoint` is
+  // indifferent to the ghost (it has `pointer-events: none`).
   function hitTest(x: number, y: number): number | "none" | null {
     const el = document.elementFromPoint(x, y);
     if (!el) return null;
@@ -223,8 +231,8 @@ export default function HistoryPage({ onOpen }: Props) {
     return v === "none" ? "none" : Number(v);
   }
 
-  // Prise (pointerdown) — ligne (un résumé). Pas de prise si on démarre sur
-  // un contrôle (select/bouton) : il ne doit pas emporter la ligne.
+  // Grab (pointerdown) — row (one summary). No grab if starting on
+  // a control (select/button): it must not carry the row.
   function onRowPointerDown(e: React.PointerEvent, r: HistoryRecord) {
     if (e.pointerType === "mouse" && e.button !== 0) return;
     const el = document.elementFromPoint(e.clientX, e.clientY);
@@ -236,11 +244,11 @@ export default function HistoryPage({ onOpen }: Props) {
       y0: e.clientY,
       started: false,
     };
-    // Capture : garantit un `pointerup` même si relâché hors de la fenêtre.
+    // Capture: guarantees a `pointerup` even if released outside the window.
     e.currentTarget.setPointerCapture(e.pointerId);
   }
 
-  // Prise (pointerdown) — en-tête de GROUPE (tous les résumés du fichier).
+  // Grab (pointerdown) — GROUP header (all the summaries of the file).
   function onGroupHeadPointerDown(e: React.PointerEvent, file: string) {
     if (e.pointerType === "mouse" && e.button !== 0) return;
     const el = document.elementFromPoint(e.clientX, e.clientY);
@@ -255,16 +263,16 @@ export default function HistoryPage({ onOpen }: Props) {
     e.currentTarget.setPointerCapture(e.pointerId);
   }
 
-  // Handlers de `window` (montés une fois) : le geste vit ici, pas dans le
-  // JSX. `pointermove` = seuil + hit-test + ghost ; `pointerup` = commit.
+  // `window` handlers (mounted once): the gesture lives here, not in the
+  // JSX. `pointermove` = threshold + hit-test + ghost; `pointerup` = commit.
   useEffect(() => {
     const onMove = (e: PointerEvent) => {
       const g = grabRef.current;
       if (!g) return;
       lastPointRef.current = { x: e.clientX, y: e.clientY };
       if (!g.started) {
-        // Pas encore de glissée tant qu'on n'a pas franchi le seuil — un
-        // simple clic (pas de mouvement) ouvre la ligne, sans drag.
+        // No drag yet until the threshold is crossed — a
+        // simple click (no movement) opens the row, without drag.
         if (Math.hypot(e.clientX - g.x0, e.clientY - g.y0) < 5) return;
         g.started = true;
         setDrag({ ...g });
@@ -301,13 +309,13 @@ export default function HistoryPage({ onOpen }: Props) {
           }
         }
       } else {
-        // Pas de glissée : c'est un CLIC — ouvre la ligne (pas de commit).
+        // No drag: it is a CLICK — opens the row (no commit).
         if (g.kind === "record") actionsRef.current.open(g.rec);
         setDrag(null);
         setDropOver(null);
       }
     };
-    // Annulation système : on nettoie sans commit.
+    // System cancellation: clean up without commit.
     const onCancel = () => {
       grabRef.current = null;
       document.body.classList.remove("tldl-dnd");
@@ -324,7 +332,7 @@ export default function HistoryPage({ onOpen }: Props) {
     };
   }, []);
 
-  // F19 : création rapide (le nouveau dossier s'ouvre).
+  // F19: quick creation (the new folder opens).
   async function createFolderNow() {
     const name = newName.trim();
     if (name.length === 0) return;
@@ -337,8 +345,8 @@ export default function HistoryPage({ onOpen }: Props) {
     }
   }
 
-  // F19 : suppression d'un dossier — ses résultats repassent « Sans
-  // dossier » (jamais supprimés) ; confirmation in-app.
+  // F19: deletion of a folder — its results go back to « Sans
+  // dossier » (never deleted); in-app confirmation.
   function removeFolder(f: Folder) {
     setToDeleteFolder(f);
   }
@@ -356,47 +364,46 @@ export default function HistoryPage({ onOpen }: Props) {
     }
   }
 
-  // `rows === null` = chargement ; sinon `groups` est toujours un tableau
-  // (vide si aucun enregistrement).
+  // `rows === null` = loading; otherwise `groups` is always an array
+  // (empty if no recording).
   const groups = rows === null ? [] : groupByFile(rows);
   const viewName =
     view === null
-      ? "Sans dossier"
-      : folders?.find((f) => f.id === view)?.name ?? "Dossier";
+      ? t("common.noneFolder")
+      : folders?.find((f) => f.id === view)?.name ?? t("common.folder");
 
-  // Libellé du ghost, selon la glissée (une ligne ou un groupe entier).
+  // Ghost label, depending on the drag (a row or a whole group).
   let ghostLabel = "";
   if (drag !== null) {
     if (drag.kind === "record") {
-      ghostLabel = drag.rec.contextName
-        ? `« ${drag.rec.contextName} »`
-        : "Contexte par défaut";
+      ghostLabel = isDefaultContext(drag.rec.contextName)
+        ? t("common.defaultContext")
+        : `« ${drag.rec.contextName} »`;
     } else {
       const g = groups.find((x) => x.file === drag.file);
       const n = g ? g.rows.length : 1;
-      ghostLabel = `Groupe · ${baseName(drag.file)} (${n} ${n === 1 ? "résumé" : "résumés"})`;
+      ghostLabel = t("history.ghostGroup", {
+        file: baseName(drag.file),
+        n,
+        unit: t(n === 1 ? "common.summary" : "common.summaries"),
+      });
     }
   }
 
   return (
     <div className="page wide">
-      <h2>Historique</h2>
-      <p className="muted">
-        Traitements conservés localement (SQLite), groupés par fichier :
-        même transcription, une ligne par variante de résumé (contexte +
-        date). Glissez une ligne (ou un en-tête de groupe) sur un dossier
-        pour le ranger ; « Sans dossier » le sort.
-      </p>
+      <h2>{t("history.title")}</h2>
+      <p className="muted">{t("history.intro")}</p>
 
       <div className="folders-layout">
         <aside className="folders-panel">
-          <h3>Dossiers</h3>
+          <h3>{t("history.folders")}</h3>
           <div className="row" style={{ marginTop: 0 }}>
             <input
               type="text"
               className="search"
               style={{ flex: 1, minWidth: 0 }}
-              placeholder="Nouveau dossier…"
+              placeholder={t("history.newFolderPh")}
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
               onKeyDown={(e) => {
@@ -404,7 +411,7 @@ export default function HistoryPage({ onOpen }: Props) {
               }}
             />
             <button className="btn primary" onClick={createFolderNow}>
-              Créer
+              {t("history.create")}
             </button>
           </div>
           <div
@@ -420,7 +427,7 @@ export default function HistoryPage({ onOpen }: Props) {
               if (e.key === "Enter") setView(null);
             }}
           >
-            <span className="folder-name">Sans dossier</span>
+            <span className="folder-name">{t("common.noneFolder")}</span>
           </div>
           {folders?.map((f) => (
             <div
@@ -445,20 +452,18 @@ export default function HistoryPage({ onOpen }: Props) {
               </span>
               <button
                 className="btn danger"
-                title="Supprimer le dossier"
+                title={t("history.deleteFolderTitle")}
                 onClick={(e) => {
                   e.stopPropagation();
                   removeFolder(f);
                 }}
               >
-                Suppr.
+                {t("history.deleteFolderBtn")}
               </button>
             </div>
           ))}
           <p className="muted" style={{ fontSize: 11, opacity: 0.85 }}>
-            Glissez une ligne (un résumé) ou un en-tête de groupe (tous les
-            résumés d'un fichier) sur un dossier pour le ranger ;
-            « Sans dossier » pour le sortir.
+            {t("history.dragHint")}
           </p>
         </aside>
 
@@ -467,25 +472,23 @@ export default function HistoryPage({ onOpen }: Props) {
             <h3 style={{ margin: 0 }}>{viewName}</h3>
             {view !== null && (
               <button className="btn" onClick={() => setView(null)}>
-                Voir « Sans dossier »
+                {t("history.viewNone")}
               </button>
             )}
           </div>
 
           <label className="field">
-            Recherche
+            {t("history.search")}
             <input
               className="search"
               type="search"
-              placeholder="fichier, transcription, résumé…"
+              placeholder={t("history.searchPh")}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
           </label>
           {searching && (
-            <p className="muted">
-              Recherche dans tout l'historique (tous dossiers).
-            </p>
+            <p className="muted">{t("history.searchGlobal")}</p>
           )}
 
           {error && (
@@ -495,14 +498,14 @@ export default function HistoryPage({ onOpen }: Props) {
           )}
 
           {rows === null ? (
-            <p className="muted">Chargement…</p>
+            <p className="muted">{t("common.loading")}</p>
           ) : groups.length === 0 ? (
             <p className="muted">
               {searching
-                ? "Aucun résultat."
+                ? t("history.noResults")
                 : view === null
-                  ? "Aucun résultat sans dossier."
-                  : `Aucun résultat dans « ${viewName} ».`}
+                  ? t("history.noResultsNone")
+                  : t("history.noResultsIn", { name: viewName })}
             </p>
           ) : (
             <div className="history-list">
@@ -522,7 +525,7 @@ export default function HistoryPage({ onOpen }: Props) {
                     </span>
                     <select
                       className="folder-pick"
-                      title="Ranger tous les résumés de ce fichier"
+                      title={t("history.fileAllTitle")}
                       value={
                         g.rows.every(
                           (r) => r.folderId === g.rows[0].folderId,
@@ -539,9 +542,9 @@ export default function HistoryPage({ onOpen }: Props) {
                         doMoveGroup(g.file, v === "" ? null : Number(v));
                       }}
                     >
-                      <option value="">Sans dossier</option>
+                      <option value="">{t("common.noneFolder")}</option>
                       <option value="mixed" disabled>
-                        Groupe partagé…
+                        {t("history.sharedGroup")}
                       </option>
                       {folders?.map((f) => (
                         <option key={f.id} value={f.id}>
@@ -554,8 +557,12 @@ export default function HistoryPage({ onOpen }: Props) {
                       style={{ marginLeft: "auto" }}
                     >
                       {g.rows.length}{" "}
-                      {g.rows.length > 1 ? "résumés" : "résumé"} ·{" "}
-                      {fmtDur(g.rows[0].durationSecs)} · ASR{" "}
+                      {t(
+                        g.rows.length > 1
+                          ? "common.summaries"
+                          : "common.summary",
+                      )}{" "}
+                      · {fmtDur(g.rows[0].durationSecs)} · ASR{" "}
                       {g.rows[0].asrModel}
                     </span>
                   </div>
@@ -578,9 +585,9 @@ export default function HistoryPage({ onOpen }: Props) {
                     >
                       <div className="row" style={{ marginTop: 0 }}>
                         <span className="history-file">
-                          {r.contextName
-                            ? `« ${r.contextName} »`
-                            : "Contexte par défaut"}
+                          {isDefaultContext(r.contextName)
+                            ? t("common.defaultContext")
+                            : `« ${r.contextName} »`}
                         </span>
                         <span
                           className="muted"
@@ -591,7 +598,7 @@ export default function HistoryPage({ onOpen }: Props) {
                         </span>
                         <select
                           className="folder-pick"
-                          title="Ranger dans un dossier"
+                          title={t("history.fileOneTitle")}
                           value={
                             r.folderId === null ? "" : String(r.folderId)
                           }
@@ -604,7 +611,7 @@ export default function HistoryPage({ onOpen }: Props) {
                             );
                           }}
                         >
-                          <option value="">Sans dossier</option>
+                          <option value="">{t("common.noneFolder")}</option>
                           {folders?.map((f) => (
                             <option key={f.id} value={f.id}>
                               {f.name}
@@ -618,13 +625,13 @@ export default function HistoryPage({ onOpen }: Props) {
                             remove(r);
                           }}
                         >
-                          Supprimer
+                          {t("common.delete")}
                         </button>
                       </div>
                       <span className="history-excerpt">
                         {r.summaryMarkdown.length > 140
                           ? r.summaryMarkdown.slice(0, 140) + "…"
-                          : r.summaryMarkdown || "Aucun résumé."}
+                          : r.summaryMarkdown || t("history.noSummary")}
                       </span>
                     </div>
                   ))}
@@ -635,8 +642,8 @@ export default function HistoryPage({ onOpen }: Props) {
         </section>
       </div>
 
-      {/* Ghost de glisser-déposer (F19, piloté par pointeur) : suit le
-       *  curseur, `pointer-events: none` (ne gêne pas le hit-test). */}
+      {/* Drag & drop ghost (F19, driven by pointer): follows the
+       *  cursor, `pointer-events: none` (does not disturb the hit-test). */}
       {drag !== null && (
         <div
           ref={ghostRef}
@@ -652,16 +659,16 @@ export default function HistoryPage({ onOpen }: Props) {
 
       {toDelete && (
         <ConfirmDialog
-          title="Supprimer de l'historique"
-          message={`Supprimer « ${baseName(toDelete.file)} » de l'historique ?`}
+          title={t("history.deleteTitle")}
+          message={t("history.deleteMsg", { file: baseName(toDelete.file) })}
           onConfirm={doRemove}
           onCancel={() => setToDelete(null)}
         />
       )}
       {toDeleteFolder && (
         <ConfirmDialog
-          title="Supprimer le dossier"
-          message={`Supprimer le dossier « ${toDeleteFolder.name} » ? Ses résultats repassent « Sans dossier » (jamais supprimés).`}
+          title={t("history.deleteFolderTitle")}
+          message={t("history.folderDeleteMsg", { name: toDeleteFolder.name })}
           onConfirm={doDeleteFolder}
           onCancel={() => setToDeleteFolder(null)}
         />

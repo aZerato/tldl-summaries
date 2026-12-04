@@ -1,560 +1,610 @@
-# Fonctionnalités
+# Features
 
-**MVP = F1 → F6 + F11** — fait. Post-MVP : F7 → F19.
+**MVP = F1 → F6 + F11** — done. Post-MVP: F7 → F20.
 
-Statuts : ✅ fait · 🔧 en cours · 📋 à faire · ⏳ à valider · 💡 idée
+Statuses: ✅ done · 🔧 in progress · 📋 to do · ⏳ to validate · 💡 idea
 
 ## MVP
 
-### F1 — Import d'un fichier audio ou vidéo ✅
+### F1 — Import of an audio or video file ✅
 
-- Glisser-déposer + sélecteur de fichier.
-- Audio : wav, mp3, m4a, flac, ogg, opus — Vidéo : mp4, mov, mkv, webm,
+- Drag & drop + file picker.
+- Audio: wav, mp3, m4a, flac, ogg, opus — Video: mp4, mov, mkv, webm,
   avi.
-- **Validation à l'import** : l'extension est vérifiée dès le
-  drop/sélecteur — format non pris en charge → message clair (« Format
-  non pris en charge (md). Formats acceptés : … ») + bouton « Lancer la
-  synthèse » désactivé, pas de `ffprobe` sur un non-média.
-- Un fichier à la fois (file d'attente = 💡 post-MVP).
-- **Glisser-déposer** : événement natif Tauri 2 `onDragDropEvent`
-  (chemins absolus, `dragDropEnabled: true`) — dans le webview Tauri 2,
-  les `drop` DOM ne se déclenchent pas (interception native) et
-  `File.path` n'existe pas ; le sélecteur passe par le plugin `dialog`.
-- **Coexistence F1/F19** : `dragDropEnabled: true` est requis pour ce
-  dépôt OS ; en contrepartie, le drag & drop **interne** (F19) ne peut
-  pas être HTML5 (la cible native le dispute) — il est piloté par
-  **pointeur** (cf. F19).
-- **Validé dans l'app** : drop/sélecteur + 11 extensions au quotidien,
-  sonde (durée + format) OK, **fichier ≥ 2 Go** OK, format inconnu (`.md`)
-  → message clair sans plantage.
+- **Validation at import**: the extension is checked at
+  drop/picker time — unsupported format → clear message (quoted UI
+  string: `Format non pris en charge (md). Formats acceptés : …`) +
+  disabled `Lancer la synthèse` button ("Run synthesis"), no `ffprobe`
+  on a non-media file.
+- One file at a time (queue = 💡 post-MVP).
+- **Drag & drop**: native Tauri 2 event `onDragDropEvent`
+  (absolute paths, `dragDropEnabled: true`) — in the Tauri 2 webview,
+  the `drop` DOM events don't fire (native interception) and
+  `File.path` doesn't exist; the picker goes through the `dialog`
+  plugin.
+- **F1/F19 coexistence**: `dragDropEnabled: true` is required for that
+  OS drop; as a consequence, the **internal** drag & drop (F19) cannot
+  be HTML5 (the native target claims it) — it is driven by
+  **pointer** (cf. F19).
+- **Validated in the app**: drop/picker + 11 extensions in daily use,
+  probe (duration + format) OK, **file ≥ 2 GB** OK, unknown format (`.md`)
+  → clear message without a crash.
 
-### F2 — Conversion vidéo → audio (dans l'app) ✅
+### F2 — Video → audio conversion (in-app) ✅
 
-- FFmpeg embarqué → WAV PCM 16 kHz mono (format natif de whisper.cpp).
-- Fichier temporaire auto-éffacé après traitement.
-- Progression affichée (position extraite / durée totale).
-- **Critères** : aucun prérequis externe ; conversion annulable ; zéro
-  résidu dans les dossiers temp après coupure.
+- Bundled FFmpeg → WAV PCM 16 kHz mono (native format of whisper.cpp).
+- Temp file auto-deleted after processing.
+- Progress shown (extracted position / total duration).
+- **Criteria**: no external prerequisite; cancellable conversion; zero
+  residue in the temp folders after a kill.
 
-### F3 — Transcription locale 🔧
+### F3 — Local transcription 🔧
 
-- whisper.cpp (GGUF) ; langue auto (biais FR) ou forcée.
-- Segments + horodatages (au mot si dispo).
-- Annulable, temps restant estimé.
-- **Critères** : aucun byte ne quitte la machine ; FR correct sur 3
-  profils de débit/bruit (à mesurer — F12).
-- **Bench F12 (CPU + GPU, 21/11/2026)** : ASR medium ≈ **2,5× temps réel**
-  CPU (RTF 0,39), **≈ 55–70× temps réel** GPU (RTF 0,01–0,02 — models.md
-  §6) ; la **qualité FR sur 3 profils de débit/bruit** reste à valider
-  (l'audio de bench est EN — JFK).
+- whisper.cpp (GGUF); auto language (FR bias) or forced.
+- Segments + timestamps (word-level if available).
+- Cancellable, remaining time estimated.
+- **Criteria**: no byte leaves the machine; correct FR on 3
+  speech-rate/noise profiles (to measure — F12).
+- **Bench F12 (CPU + GPU, 21/11/2026)**: ASR medium ≈ **2.5× realtime**
+  CPU (RTF 0.39), **≈ 55–70× realtime** GPU (RTF 0.01–0.02 — models.md
+  §6); the **FR quality on 3 speech-rate/noise profiles** is still to
+  validate (the bench audio is EN — JFK).
 
-### F4 — Résumé local (cœur de l'app) ✅
+### F4 — Local summary (core of the app) ✅
 
-- LLM 3B–8B quantifié Q4_K_M ; prompt « rencontre » (architecture §5.1).
-- Moteur : llama.cpp b10884 dans le binaire dédié `tldl-llm` (§5.2) —
-  résumé Markdown (Synthèse / Points clés / Décisions / Actions à
-  venir).
-- Régénérable (bouton « recommencer ») ; température réglable.
-- **Format de dialogue** (fix carry LLM) : le prompt est formaté comme
-  message `user` dans le template d'entraînement du modèle, **avant
-  tokenisation** (shim C — architecture §5.2) : le modèle *répond* au
-  lieu de compléter — pas de méta-préambule, l'EOS sort naturellement,
-  la contrainte « 10 phrases maximum » tient. Passe réelle E2E
-  `tldl-e2e llm` (vrai modèle, CPU, transcription **longue** ≈ 700
-  tokens) : EOS naturel à 190/1024 tokens, 10 phrases, sans
-  méta-préambule.
-- **Prompts longs** : `n_batch` posé à `n_ctx` (§5.2) — validé dans
-  l'app (résumé CPU d'un fichier de 15 min).
-- **Critères** : hors ligne ; < 60 s pour 10 min d'audio sur profil
-  « Équilibré » (GPU si dispo).
-- **Bench F12 (CPU + GPU, 21/11/2026 — models.md §6)** : 10 min d'audio
-  traitée en **12,7 s sur GPU** (RTX 4070 Ti SUPER — ASR 9,2 s + LLM
-  3,5 s) et **246,5 s sur CPU** (≈ 2,4× temps réel) — la cible 60 s
-  (10× temps réel) est **atteinte sur GPU** (4,7× de marge), non
-  atteinte sur CPU. Gain CPU→GPU total : 14,9× / 19,4× / 24,1×
+- 3B–8B LLM quantized Q4_K_M; "meeting" prompt (architecture §5.1).
+- Engine: llama.cpp b10884 in the dedicated `tldl-llm` binary (§5.2) —
+  Markdown summary (FR-mode section headings: `Synthèse` /
+  `Points clés` / `Décisions` / `Actions à
+  venir`).
+- Regenerable (button `recommencer` — "re-run"); adjustable temperature.
+- **Dialog formatting** (fix carry LLM): the prompt is formatted as
+  the `user` message in the model's training template, **before
+  tokenization** (C shim — architecture §5.2): the model *responds*
+  rather than completing — no meta-preamble, EOS comes out naturally,
+  the `10 phrases maximum` constraint holds. Real E2E pass
+  `tldl-e2e llm` (real model, CPU, **long** transcription ≈ 700
+  tokens): natural EOS at 190/1024 tokens, 10 sentences, no
+  meta-preamble.
+- **Long prompts**: `n_batch` set to `n_ctx` (§5.2) — validated in
+  the app (CPU summary of a 15-min file).
+- **Criteria**: offline; < 60 s for 10 min of audio on profile
+  `Équilibré` ("Balanced") (GPU if available).
+- **Bench F12 (CPU + GPU, 21/11/2026 — models.md §6)**: 10 min of audio
+  processed in **12.7 s on GPU** (RTX 4070 Ti SUPER — ASR 9.2 s + LLM
+  3.5 s) and **246.5 s on CPU** (≈ 2.4× realtime) — the 60 s target
+  (10× realtime) is **reached on GPU** (4.7× of headroom), not
+  reached on CPU. Total CPU→GPU gain: 14.9× / 19.4× / 24.1×
   (5 / 10 / 30 min).
 
-### F5 — Double-vue : Transcription + Résumé ✅
+### F5 — Dual view: Transcription + Summary ✅
 
-- Deux onglets/panneaux, **les deux toujours accessibles** (C6).
-- Transcription : segments horodatés ; clic sur un segment = saut
-  (lecteur audio = F13).
-- Résumé : rendu Markdown, bouton copier (export = F8).
-- **Critères** : rechargement après redémarrage de l'app (via F7).
+- Two tabs/panels, **both always accessible** (C6).
+- Transcription: timestamped segments; click on a segment = jump
+  (audio player = F13).
+- Summary: Markdown rendering, copy button (export = F8).
+- **Criteria**: reload after app restart (via F7).
 
-### F6 — Page « Configuration » ✅
+### F6 — "Configuration" page ✅
 
-- ASR : modèle, quantification, device CPU/GPU.
-- LLM : modèle, quantification, température, contexte.
-- Téléchargements opt-in (taille affichée avant, progression,
-  annulable).
-- Suppression d'un modèle local (« Supprimer » — le fichier quitte
+- ASR: model, quantization, CPU/GPU device.
+- LLM: model, quantization, temperature, context.
+- Opt-in downloads (size shown before, progress,
+  cancellable).
+- Deletion of a local model (button `Supprimer` — "Delete" — the file leaves
   `models/`).
-- Estimation RAM/VRAM par configuration + test de charge.
-- Profils : Léger / Équilibré / Puissant (cf. models.md).
-- **Critères** : changement de modèle sans redémarrer l'app ;
-  estimation conforme à la mesure (±20 %).
+- RAM/VRAM estimate per configuration + load test.
+- Profiles: `Léger` / `Équilibré` / `Puissant` (cf. models.md).
+- **Criteria**: model change without restarting the app;
+  estimate matches the measurement (±20 %).
 
-### F11 — Récupération des modèles (opt-in) ✅
+### F11 — Model retrieval (opt-in) ✅
 
-- LLM : téléchargement GGUF intégré (catalogue de l'app) — ou dépôt
-  manuel.
-- ASR : GGUF whisper.cpp (Hugging Face), une seule fois.
-- Mécanique : source HF par modèle (models.md §5) ; écriture `.part` +
-  renommage atomique (jamais un modèle à moitié) ; **taille affichée
-  avant**, progression reçu/total, **annulable**, 1 téléchargement à
-  la fois.
-- **Suppression** : bouton « Supprimer » sur un modèle local — le
-  fichier quitte `models/`, le modèle redevient « à télécharger ».
-- **Hors ligne** : dépôt manuel du fichier dans `models/` (supporté +
-  documenté).
-- **Critères** : après la 1ʳᵉ mise en place, l'app est 100 % utilisable
-  hors ligne.
-- **Statut** : code en place (backend `reqwest` blocking + rustls, UI
-  avec barre + Annuler) ; **moteur validé E2E** (`tldl-e2e download` :
-  HTTP local + HTTPS réel ; `tldl-e2e delete`) ; **téléchargement HF réel
-  confirmé dans l'app** (Gemma 3 4B 2,5 Go, whisper-medium 1,5 Go).
+- LLM: built-in GGUF download (app's catalog) — or manual
+  drop-in.
+- ASR: GGUF whisper.cpp (Hugging Face), one time only.
+- Mechanics: HF source per model (models.md §5); `.part` write +
+  atomic rename (never a half-model); **size shown
+  before**, received/total progress, **cancellable**, 1 download at
+  a time.
+- **Deletion**: button `Supprimer` on a local model — the
+  file leaves `models/`, the model becomes "to download" again.
+- **Offline**: manual drop of the file in `models/` (supported +
+  documented).
+- **Criteria**: after the 1st setup, the app is 100 % usable
+  offline.
+- **Status**: code in place (backend `reqwest` blocking + rustls, UI
+  with bar + Cancel); **engine validated E2E** (`tldl-e2e download`:
+  local HTTP + real HTTPS; `tldl-e2e delete`); **real HF download
+  confirmed in the app** (Gemma 3 4B 2.5 GB, whisper-medium 1.5 GB).
 ## Post-MVP
 
-### F7 — Historique local (SQLite) ✅
+### F7 — Local history (SQLite) ✅
 
-Liste des traitements (fichier, date, durée, modèles utilisés), recherche
-plein texte, réouverture d'un résultat, suppression d'une entrée.
+List of processings (file, date, duration, models used), full-text
+search, reopening a result, deletion of an entry.
 
-- **Groupé par fichier** (UI) : même transcription = un groupe par
-  fichier, lignes = variantes de résumé (contexte + date — F15/F16).
-- **Onglet « Historique »** : liste **groupée par fichier** (lignes =
-  variantes de résumé : contexte + date + LLM + device, extrait du
-  résumé, suppression par ligne), recherche plein texte (fichier /
-  transcription / résumé, debounce 300 ms, groupée), réouverture en
-  double-vue (F5), **suppression d'une entrée** (bouton « Supprimer » +
-  boîte de confirmation in-app — le `confirm` natif n'est pas fiable
-  sous le webview Tauri 2 ; commande `delete_history` →
+- **Grouped by file** (UI): same transcription = one group per
+  file, rows = summary variants (context + date — F15/F16).
+- **History tab** (`Historique`): list **grouped by file** (rows =
+  summary variants: context + date + LLM + device, excerpt from
+  the summary, row-by-row deletion), full-text search (file /
+  transcription / summary, debounce 300 ms, grouped), reopen in
+  dual view (F5), **deletion of an entry** (button `Supprimer` +
+  in-app confirmation box — the native `confirm` is not reliable
+  in the Tauri 2 webview; command `delete_history` →
   `storage::delete_record`).
-- Migration SQLite idempotente (`transcription_json`) ; E2E
-  `tldl-e2e history` (va-et-retour factice dans un dossier temporaire,
-  jamais l'historique réel).
+- Idempotent SQLite migration (`transcription_json`); E2E
+  `tldl-e2e history` (fake round-trip in a temporary folder,
+  never the real history).
 
 ### F8 — Export ✅
 
-Transcription : txt / md / srt (horodatée). Résumé : md / txt.
-Package JSON complet (traçabilité : modèles, versions, date).
+Transcription: txt / md / srt (timestamped). Summary: md / txt.
+Complete JSON package (traceability: models, versions, date).
 
-- **Accès** : page Résultat — sélecteur « Exporter » à côté de « Copier »
-  (options par onglet — transcription / résumé — + « Package complet
-  .json » dans les deux). Destination = dialog d'enregistrement natif
-  (`save` de `tauri-plugin-dialog`) ; écriture = commande `save_export`
-  (Rust — `std::fs::write`) : le **contenu est construit côté
-  frontend**, qui détient les données du résultat affiché
-  (`src/export.ts` — fonctions pures). Nom proposé : tige du fichier
-  source + extension, même dossier que le source
-  (`<tige>.txt` / `.md` / `.srt` / `.tldl.json`).
-- **Contenus** :
-  - **Transcription .txt** — texte intégral (même contenu que « Copier »).
-  - **Transcription .md** — une ligne par segment :
-    `**Intervenante 1** · 0:04 — texte` (intervenante si diarisation,
-    horloge `m:ss`) ; sans segments (ligne pré-migration) → texte
-    intégral.
-  - **Transcription .srt** — cues standards (index,
-    `HH:MM:SS,mmm --> HH:MM:SS,mmm`, texte) — CRLF entre cues ;
-    l'intervenante (si diarisation) figure dans la réplique
-    (« Intervenante 1: … ») ; **indisponible** (message explicite)
-    sans segments — txt / md / json restent disponibles.
-  - **Résumé .md** — le Markdown du résumé tel quel.
-  - **Résumé .txt** — même contenu, marqueurs Markdown retirés
-    (titres, gras, italique, barré).
-  - **Package complet .json** (`.tldl.json`) — l'enregistrement
-    complet : fichier, durée, section, transcription (texte +
-    segments + intervenantes — même forme que `transcription_json`),
-    résumé, contexte, **modèles (ASR + LLM)**, device, **version de
-    l'app**, date de l'enregistrement (`created`) + date d'export
-    (`exportedAt`) — et, le cas échéant, `diarError`, `deviceNote`,
+- **Access**: Result page — `Exporter` picker next to `Copier`
+  (options per tab — transcription / summary — + `Package complet
+  .json` in both). Destination = native save dialog
+  (`save` from `tauri-plugin-dialog`); write = `save_export`
+  command (Rust — `std::fs::write`): the **content is built on the
+  frontend**, which holds the displayed result's data
+  (`src/export.ts` — pure functions). Suggested name: stem of the
+  source file + extension, same folder as the source
+  (`<stem>.txt` / `.md` / `.srt` / `.tldl.json`).
+- **Contents**:
+  - **Transcription .txt** — full text (same content as `Copier` — "Copy").
+  - **Transcription .md** — one line per segment:
+    `**Intervenante 1** · 0:04 — text` (speaker label if diarization,
+    `m:ss` clock); no segments (pre-migration row) → full
+    text.
+  - **Transcription .srt** — standard cues (index,
+    `HH:MM:SS,mmm --> HH:MM:SS,mmm`, text) — CRLF between cues;
+    the speaker (if diarization) is in the line
+    (`Intervenante 1: …`); **unavailable** (explicit message)
+    without segments — txt / md / json remain available.
+  - **Summary .md** — the summary's Markdown as is.
+  - **Summary .txt** — same content, Markdown markers removed
+    (headings, bold, italics, strikethrough).
+  - **Complete package .json** (`.tldl.json`) — the full
+    record: file, duration, section, transcription (text +
+    segments + speakers — same shape as `transcription_json`),
+    summary, context, **models (ASR + LLM)**, device, **app
+    version**, record date (`created`) + export date
+    (`exportedAt`) — and, where applicable, `diarError`, `deviceNote`,
     `summaryError`.
-- **Limites** : aperçu navigateur (pas de Tauri) → sélecteur désactivé ;
-  dialog annulé → rien n'est écrit.
+- **Limits**: browser preview (no Tauri) → picker disabled;
+  dialog cancelled → nothing is written.
 
-### F9 — Séparation des intervenants (diarisation) ✅
+### F9 — Speaker separation (diarization) ✅
 
-Un intervenant par segment de la transcription (« Intervenante 1 »,
-« Intervenante 2 »…) — qui a parlé quand. Le résumé (LLM) reçoit la
-transcription **avec les intervenants** : décisions et actions à venir
-attribuées.
+One speaker per segment of the transcription (`Intervenante 1`,
+`Intervenante 2`…) — who spoke when. The summary (LLM) receives the
+transcription **with the speakers**: decisions and upcoming
+actions attributed.
 
-- **Moteur (ADR-008)** : ONNX Runtime **chargé au runtime** (feature
-  `load-dynamic` de `ort` — dlopen du prébuild embarqué
-  `assets/onnxruntime/<cible>/`, pattern FFmpeg de `media.rs` — pas de
-  lien statique ni de build par plateforme, C2) + modèle
-  d'embeddings d'intervenants (ONNX, **F11 opt-in**) + **clustering en
-  Rust** (k-moyennes cosinus ; détection auto par le **creux +
-  effondrement** de la courbe de fusion — `cargo test` :
-  `diar::tests`, golden JFK 1-voix). Écartés : pyannote — runtime
-  Python + PyTorch (même raison que faster-whisper, architecture.md §9)
-  ; **3D-Speaker** — l'export ONNX est viable (axes dynamiques, contrat
-  `feats`/`embs` identique, drop-in) mais **écarté au bench F12** (ne
-  sépare pas non plus boulangerie — cf. models.md §7).
-- **Modèle** : **Wespeaker ECAPA-TDNN 512** arrêté au bench F12 (export
-  ONNX `voxceleb_ECAPA512.onnx`, embedding 192-d, 24 Mo) — **CAM++ et
-  3D-Speaker écartés** (CAM++ : embeddings de voix réelle quasi
-  orthogonaux — cos 0,198 sur JFK ; 3D-Speaker : ne sépare pas non plus
-  boulangerie — cf. models.md §7).
-- **Pipeline** : après la transcription, **avant** le décalage de section
-  (la WAV porte la section : bornes 0-based), sur la même WAV 16 kHz —
-  frontend fbank Wespeaker bit-exact (`diar/fbank.rs`) → **un embedding
-  par segment** (l'intera utterance ; l'embedding d'utterance entière est
-  bien plus discriminatif que des fenêtres de 1,6 s — segments < 1 s sans
-  étiquette, dégradation gracie) → clustering.
-- **Réglages** : on/off « Séparation des intervenants » — champ
-  `diarize` de la config (lu par `run_pipeline`, comme le GPU — pas un
-  argument de commande) ; le nombre d'intervenants (auto / N) est demandé
-  **au moment de la transcription** (argument de commande
-  `diar_speakers`, 0 = auto, N = **exactement N** — pas persisté ; le
-  choix explicite de l'utilisateur fait foi).
-- **Dégradation gracie** : modèle absent, ONNX Runtime indisponible ou
-  inférence en échec → pas d'intervenant, aucun impact transcription ni
-  résumé (même pattern que LLM absent — F4) ; la raison remonte en
-  bannière (`diarError` du résultat).
-- **Consignation** : champ `speaker` dans le JSON des segments
-  (`transcription_json` — JSON libre, pas de migration : `Option`,
-  absent du JSON si `None`) ; préservé au re-résumé (F16) et à la
-  section (F14) ; affiché dans l'historique (F7).
-- **UI** : transcription — option « Intervenants » (auto / N) +
-  intervenant par segment (teinte par ordre d'apparition +
-  « Intervenante N ») ; Réglages — carte
-  « Intervenants — séparation (F9) » (on/off + téléchargement du modèle
-  ONNX) ; barre de progression — étape « Séparation des
-  intervenants… » ; résultat — badge par segment.
-- **C3** : CPU viable — **7 ms/segment** ORT (bench F12, boulangerie),
-  pas de GPU en v1 (optionnel plus tard : provider CUDA d'ONNX
-  Runtime).
-- **Critères (arrêté au bench F12)** : étiquetage correct sur un audio
-  **2 intervenants** — boulangerie auto/N=2 → **2** (E2E **CPU** ;
-  l'E2E `TLDL_E2E_GPU=1` reproduit l'app — auto → **6**, cf.
-  ci-dessous), JFK 1-voix auto → **1** (pas de scission — golden
-  `diar::tests`), coût mesuré (7 ms/segment), creux + effondrement
-  arrêtés (`MIN_GAP` = 0,05, `COLLAPSE_RATIO` = 0,55 — models.md §7),
-  N forcé = **exactement N**, modèle absent → dégradation gracie.
-- **Parité E2E / app (diagnostic « 6 intervenants »)** : l'ASR **GPU**
-  (config `useGpu: true` de l'app) décale les bornes de segments de
-  ~0,3 s par rapport au CPU (boulangerie : 0/4/6/8/16/… contre
-  0/4,3/6,3/8,3/16,3/…) — les embeddings par segment en changent et le
-  creux de la courbe de fusion glisse de **k=2 (CPU) à k=6 (GPU)** :
-  l'app en **auto** renvoie 6 (mesuré — reproductible bit à bit par
-  `tldl-e2e` `TLDL_E2E_GPU=1 TLDL_E2E_LANG=fr`, même partition
-  [1,5,1,5,1,1] que l'historique app). Le « 6 » n'est ni un bug d'UI
-  (les badges suivent les étiquettes du pipeline) ni un binaire obsolète
-  : c'est la sortie auto de l'app sous GPU, où les deux voix du
-  dialogue ne se séparent pas (models.md §7 — aucun clustering ne le
-  peut). **N forcé = exactement N** dans les deux cas (N=2 →
+- **Engine (ADR-008)**: ONNX Runtime **loaded at runtime** (feature
+  `load-dynamic` of `ort` — dlopen of the bundled prebuild
+  `assets/onnxruntime/<target>/`, FFmpeg pattern of `media.rs` — no
+  static link nor per-platform build, C2) + speaker
+  embeddings model (ONNX, **F11 opt-in**) + **clustering in
+  Rust** (cosine k-means; auto detection by the **dip +
+  collapse** of the merge curve — `cargo test`:
+  `diar::tests`, JFK 1-voice golden). Rejected: pyannote —
+  Python + PyTorch runtime (same reason as faster-whisper, architecture.md §9)
+  ; **3D-Speaker** — the ONNX export is viable (dynamic axes,
+  `feats`/`embs` contract identical, drop-in) but **rejected at the F12 bench** (does
+  not separate the bakery either — cf. models.md §7).
+- **Model**: **Wespeaker ECAPA-TDNN 512** decided at the F12 bench (
+  ONNX export `voxceleb_ECAPA512.onnx`, 192-d embedding, 24 MB) —
+  **CAM++ and 3D-Speaker rejected** (CAM++: near-
+  orthogonal real-voice embeddings — cos 0.198 on JFK; 3D-Speaker: does
+  not separate the bakery either — cf. models.md §7).
+- **Pipeline**: after transcription, **before** the section offset
+  (the WAV carries the section: 0-based bounds), on the same 16 kHz WAV —
+  bit-exact Wespeaker fBank frontend (`diar/fbank.rs`) → **one
+  embedding per segment** (the entire utterance; the whole-utterance
+  embedding is much more discriminative than 1.6-s windows — segments < 1 s unlabeled,
+  graceful degradation) → clustering.
+- **Settings**: on/off `Séparation des intervenants` — config field
+  `diarize` (read by `run_pipeline`, like the GPU — not a
+  command argument); the number of speakers (auto / N) is asked
+  **at transcription time** (command argument
+  `diar_speakers`, 0 = auto, N = **exactly N** — not persisted; the
+  user's explicit choice is authoritative).
+- **Graceful degradation**: model missing, ONNX Runtime unavailable or
+  inference failing → no speaker, no impact on transcription or
+  summary (same pattern as missing LLM — F4); the reason surfaces in
+  a banner (result's `diarError`).
+- **Recording**: `speaker` field in the segments JSON
+  (`transcription_json` — free-form JSON, no migration: `Option`,
+  absent from the JSON if `None`); preserved on re-summary (F16) and on
+  sectioning (F14); displayed in the history (F7).
+- **UI**: transcription — `Intervenants` option (auto / N) +
+  speaker per segment (tint by order of appearance +
+  `Intervenante N`); Settings —
+  `Intervenants — séparation (F9)` card
+  (on/off + ONNX model download); progress bar — `Séparation des
+  intervenants…` step; result — badge per segment.
+- **C3**: CPU viable — **7 ms/segment** ORT (bench F12, bakery),
+  no GPU in v1 (optional later: ONNX
+  Runtime CUDA provider).
+- **Criteria (decided at the F12 bench)**: correct labeling on a
+  **2-speaker** audio — bakery auto/N=2 → **2** (E2E **CPU**;
+  the E2E `TLDL_E2E_GPU=1` reproduces the app — auto → **6**, cf.
+  below), JFK 1-voice auto → **1** (no splitting — golden
+  `diar::tests`), measured cost (7 ms/segment), dip + collapse
+  decided (`MIN_GAP` = 0.05, `COLLAPSE_RATIO` = 0.55 — models.md §7),
+  forced N = **exactly N**, model missing → graceful degradation.
+- **E2E / app parity (diagnostic "6 speakers")**: the **GPU**
+  ASR (the app's `useGpu: true` config) shifts the segment bounds by
+  ~0.3 s relative to CPU (bakery: 0/4/6/8/16/… vs
+  0/4.3/6.3/8.3/16.3/…) — the per-segment embeddings change and the
+  dip of the merge curve moves from **k=2 (CPU) to k=6 (GPU)**:
+  the app in **auto** returns 6 (measured — bit-exact reproducible via
+  `tldl-e2e` `TLDL_E2E_GPU=1 TLDL_E2E_LANG=fr`, same partition
+  [1,5,1,5,1,1] as the app's history). The "6" is neither a UI bug
+  (the badges follow the pipeline's labels) nor a stale binary
+  : it is the app's auto output under GPU, where the two voices of
+  the dialogue do not separate (models.md §7 — no clustering can
+  do it). **Forced N = exactly N** in both cases (N=2 →
   [2,12] GPU, [1,13] CPU).
-- **Statut (décision finale)** : F9 **gardée, off par défaut**
-  (`diarize: false` par défaut dans `config.rs`) — pas de
-  re-ajustage d'`auto_k` pour GPU : le « 6 » en auto sous GPU est un
-  comportement **connu, documenté** (cf. ci-dessus), pas un bug à
-  corriger.
+- **Status (final decision)**: F9 **kept, off by default**
+  (`diarize: false` by default in `config.rs`) — no
+  re-tuning of `auto_k` for GPU: the "6" in auto under GPU is a
+  **known, documented** behavior (cf. above), not a bug to
+  fix.
 
-### F10 — Accélération GPU ✅
+### F10 — GPU acceleration ✅
 
-CUDA / Metal / Vulkan (whisper.cpp + LLM), détection auto, bascule CPU
-si absent (C3 « GPU optionnel, CPU viable »).
+CUDA / Metal / Vulkan (whisper.cpp + LLM), auto detection, CPU
+fallback if absent (C3 "GPU optional, CPU viable").
 
-- **Build** : la variable `TLDL_GPU` (`cpu` défaut | `cuda` | `metal` |
-  `vulkan`) pilote dans `build.rs` les options CMake `GGML_CUDA` /
-  `GGML_METAL` / `GGML_VULKAN` des **deux** ggml (whisper.cpp et
-  llama.cpp) et les cfg `tldl_gpu_*` qui conditionnent les `#[link]`
-  des archives GPU (app/E2E : `ggml-cuda`… ; `tldl-llm` :
-  `tldl_ggml-cuda`…). Sous Windows, `cuda` exige en plus la cible
-  **MSVC** et `CUDA_PATH` (nvcc : hôte MSVC uniquement — cf.
+- **Build**: the `TLDL_GPU` variable (`cpu` default | `cuda` | `metal` |
+  `vulkan`) drives in `build.rs` the CMake options `GGML_CUDA` /
+  `GGML_METAL` / `GGML_VULKAN` of the **two** ggmls (whisper.cpp and
+  llama.cpp) and the `tldl_gpu_*` cfgs that gate the `#[link]`
+  of the GPU archives (app/E2E: `ggml-cuda`…; `tldl-llm`:
+  `tldl_ggml-cuda`…). On Windows, `cuda` additionally requires the
+  **MSVC** target and `CUDA_PATH` (nvcc: MSVC host only — cf.
   architecture.md §10.1).
-- **Détection** : `src/gpu.rs` interroge le registre de devices du
-  ggml de whisper.cpp (lié dans l'app) — le device CPU est toujours
-  présent, un GPU/iGPU n'apparaît que si la build a activé le backend
-  et que la machine en possède un. Nom affiché/consigné :
-  `ggml_backend_dev_description` (le **vrai nom** — processeur pour le
-  CPU, ex. « Intel(R) Core(TM) i9-14900K » ; GPU pour un CUDA, ex. «
-  NVIDIA GeForce RTX 4070 Ti SUPER »), repli sur
-  `ggml_backend_dev_name` (le slug « CPU » / « CUDA0 ») si vide.
-- **Bascule** : `gpu::resolve(use_gpu)` → premier GPU/iGPU détecté si
-  demandé, sinon CPU + note (`DeviceResolution { name, kind, use_gpu,
-  n_gpu_layers, fallback }`) ; `n_gpu_layers` (-1 = GPU toutes les
-  couches, 0 = CPU) transmis au binaire `tldl-llm` (5ᵉ argument,
-  défaut 0).
-- **UI** : section « Accélération » de la page Réglages (toggle GPU +
-  devices détectés + alerte si GPU demandé mais absent) ; le device
-  utilisé est affiché sur le résultat et consigné dans l'historique
-  (`records.device`, migration idempotente).
-- **Statut** : code en place (build.rs + `gpu.rs` + `n_gpu_layers` LLM +
-  UI + E2E `tldl-e2e devices`) ; runtime validé sur la machine (RTX 4070
-  Ti SUPER, compute 8.9, 16 Go — build CUDA) : `tldl-e2e devices` → GPU
-  détecté, `resolve(true)` → GPU sans bascule, `tldl-llm`
-  `n_gpu_layers = -1` → 29/29 couches offloadées ; **validé dans
-  l'app** : Réglages → « Accélération » — la 4070 listée sous son
-  **vrai nom**, le CPU sous son vrai processeur, toggle ON → pipeline
-  sur le GPU, device affiché et consigné (confirmé par l'utilisateur).
+- **Detection**: `src/gpu.rs` queries the device registry of
+  whisper.cpp's ggml (linked in the app) — the CPU device is always
+  present, a GPU/iGPU only shows up if the build enabled the backend
+  and the machine has one. Displayed/recorded name:
+  `ggml_backend_dev_description` (the **real name** — processor for
+  the CPU, e.g. `Intel(R) Core(TM) i9-14900K`; GPU for a CUDA, e.g.
+  `NVIDIA GeForce RTX 4070 Ti SUPER`), fallback to
+  `ggml_backend_dev_name` (the slug `CPU` / `CUDA0`) if empty.
+- **Fallback**: `gpu::resolve(use_gpu)` → first detected GPU/iGPU if
+  requested, else CPU + note (`DeviceResolution { name, kind, use_gpu,
+  n_gpu_layers, fallback }`); `n_gpu_layers` (-1 = GPU all
+  layers, 0 = CPU) passed to the `tldl-llm` binary (5th argument,
+  default 0).
+- **UI**: `Accélération` section of the Settings page (GPU toggle +
+  detected devices + warning if GPU requested but absent); the
+  device used is displayed on the result and recorded in the
+  history (`records.device`, idempotent migration).
+- **Status**: code in place (build.rs + `gpu.rs` + LLM `n_gpu_layers` +
+  UI + E2E `tldl-e2e devices`); runtime validated on the machine (RTX 4070
+  Ti SUPER, compute 8.9, 16 GB — CUDA build): `tldl-e2e devices` → GPU
+  detected, `resolve(true)` → GPU without fallback, `tldl-llm`
+  `n_gpu_layers = -1` → 29/29 layers offloaded; **validated in
+  the app**: Settings → `Accélération` — the 4070 listed under its
+  **real name**, the CPU under its real processor, toggle ON → pipeline
+  on the GPU, device displayed and recorded (confirmed by the user).
 
-### F12 — Benchmark & cibles perf ✅
+### F12 — Benchmark & performance targets ✅
 
-Matrice modèle × device × durée (5 / 10 / 30 min) ; les résultats
-mesurés alimentent models.md (remplacent les estimations).
+Model × device × duration matrix (5 / 10 / 30 min); the measured
+results feed models.md (replacing the estimates).
 
-- **Mode E2E** `tldl-e2e bench` : audios JFK bouclés 300 / 600 / 1800 s
-  (FFmpeg embarqué, générés si absents) ; ASR seul (pipeline, LLM
-  absent) chronométré sur l'étape `asr` (RTF) ; LLM = `re_summary` sur
-  la **vraie transcription** (étape LLM seule, chargement inclus) —
-  « chargement+prompt » jusqu'au 1er token, tok/s sur la génération.
-- **Mesuré (CPU + GPU, 21/11/2026 — models.md §6)** : ASR medium + LLM
-  qwen25-7b-q4 (défauts « Équilibré ») × {5, 10, 30 min} — **CPU**
-  (i5-14600KF) + **GPU** (RTX 4070 Ti SUPER, build CUDA `TLDL_GPU=cuda`)
-  ; run propre (Qwen arrêté) relancé par script utilisateur — CPU puis
-  GPU, un rapport par device.
-- **Non mesuré** : les autres modèles (absents — pas de téléchargement
-  surprise, F11 opt-in).
+- **E2E mode** `tldl-e2e bench`: JFK audios looped 300 / 600 / 1800 s
+  (bundled FFmpeg, generated if missing); ASR only (pipeline, LLM
+  absent) timed on the `asr` step (RTF); LLM = `re_summary` on
+  the **real transcription** (LLM step only, loading included) —
+  "loading+prompt" up to the 1st token, tok/s on the generation.
+- **Measured (CPU + GPU, 21/11/2026 — models.md §6)**: ASR medium + LLM
+  qwen25-7b-q4 (`Équilibré` defaults) × {5, 10, 30 min} — **CPU**
+  (i5-14600KF) + **GPU** (RTX 4070 Ti SUPER, CUDA build `TLDL_GPU=cuda`)
+  ; clean run (Qwen stopped) re-run by user script — CPU then
+  GPU, one report per device.
+- **Not measured**: the other models (missing — no
+  surprise downloads, F11 opt-in).
 
-### F13 — Lecteur audio intégré ✅
+### F13 — Built-in audio player ✅
 
-Lecteur audio intégré à la page Résultat, synchronisé aux segments.
+Audio player built into the Result page, synced to the segments.
 
-- **Lecture de la source** : le lecteur lit le fichier *source*
-  (l'intermédiaire WAV étant supprimé après le pipeline) via le
-  **asset protocol** Tauri — `convertFileSrc` → `asset://`,
-  `app.security.assetProtocol {enable:true, scope:["**"]}` dans
+- **Source reading**: the player reads the *source* file
+  (the intermediate WAV being deleted after the pipeline) via the
+  Tauri **asset protocol** — `convertFileSrc` → `asset://`,
+  `app.security.assetProtocol {enable:true, scope:["**"]}` in
   `tauri.conf.json`, feature `protocol-asset` (Cargo.toml).
-- **Champ `file`** : `PipelineOutput.file: String` (serde camelCase)
-  porte le chemin du fichier source, posé par `pipeline.rs`.
-- **Sync segments** : `ResultPage.tsx` — `<audio controls>` +
-  `onTimeUpdate` → `activeIndex` ; clic sur un segment = `seekTo` +
+- **`file` field**: `PipelineOutput.file: String` (serde camelCase)
+  carries the source file's path, set by `pipeline.rs`.
+- **Segment sync**: `ResultPage.tsx` — `<audio controls>` +
+  `onTimeUpdate` → `activeIndex`; click on a segment = `seekTo` +
   play.
-- **SegmentList** : segments cliquables + surlignage du segment actif.
-- **Statut** : code en place (Rust `file` + asset-protocol +
-  player/sync frontend) ; frontend `tsc`+`vite` vert ; validé dans
-  l'app (lecteur du source synchronisé aux segments — confirmé par
-  l'utilisateur).
-### F14 — Travail par section ✅
+- **SegmentList**: clickable segments + highlighting of the active segment.
+- **Status**: code in place (Rust `file` + asset-protocol +
+  player/sync frontend); frontend `tsc`+`vite` green; validated in
+  the app (source player synced to the segments — confirmed by
+  the user).
 
-À l'import, travailler soit sur le fichier complet, soit sur une
-section (pré-écoute + coupe du début et de la fin par sliders) — la
-coupe est **optionnelle** (défaut = fichier complet).
+### F14 — Work by section ✅
 
-- **UI à l'import** : après sonde, carte « Pré-écoute » — lecteur du
-  média source (protocole asset, cf. F13 — `convertFileSrc`) +
-  **2 sliders** (Début / Fin, pas 0,1 s, bornés l'un à l'autre :
-  début ≤ fin), affichage de la section (`mm:ss → mm:ss` + durée
-  traitée) + bouton « Tout le fichier » (repli défaut).
-- **Traitement (pas seulement l'affichage)** : FFmpeg ne convertit que
-  `[début, fin]` (`-ss début` + `-t fin-début`) en WAV 16 kHz mono —
-  ASR et LLM ne voient que la section.
-- **Horodatages** : les segments, émis relatifs à la section (0-based),
-  sont **décalés de `début`** par le pipeline pour rester alignés sur le
-  fichier source — le lecteur (F13) saute au bon endroit sans
+At import, work either on the complete file or on a
+section (pre-listen + trim of the beginning and the end by sliders) — the
+trim is **optional** (default = complete file).
+
+- **UI at import**: after the probe, a `Pré-écoute` card — player of
+  the source media (asset protocol, cf. F13 — `convertFileSrc`) +
+  **2 sliders** (Start / End, step 0.1 s, bounded to each other:
+  start ≤ end), display of the section (`mm:ss → mm:ss` + duration
+  processed) + button `Tout le fichier` (default fallback).
+- **Processing (not just display)**: FFmpeg only converts
+  `[start, end]` (`-ss start` + `-t end-start`) to WAV 16 kHz mono —
+  ASR and LLM only see the section.
+- **Timestamps**: the segments, emitted relative to the section (0-based),
+  are **offset by `start`** by the pipeline to stay aligned on the
+  source file — the player (F13) jumps to the right spot without
   modification.
-- **Consignation** : `records.section_start` / `section_end` (SQLite,
-  migration idempotente ; lignes pré-migration = `0` / `duration_secs`
-  = fichier complet), `PipelineOutput.sectionStart` / `sectionEnd`
-  (camelCase) ; le re-résumé (F16) **préserve** la section d'origine ;
-  pied de page Résultat : « section mm:ss → mm:ss » ou « fichier
-  complet ».
-- **Backend** : `run_pipeline` prend `section_start` / `section_end`
-  (`Option<f64>`), bornés à la durée sonde (`effective_section`) —
-  sentinelle `end = 0` = « jusqu'à la fin », section vide (fin ≤
-  début) = erreur claire.
-- **Statut** : code en place (Rust + frontend + E2E `tldl-e2e section`
-  vert : section [20 %, 80 %] sur `jfk.wav` — bornes reportées,
-  segments dans la section, texte plus court que le complet) ;
-  **validé dans l'app** : pré-écoute + sliders → coupe — la
-  transcription ne porte que sur la section (l'ASR — donc le LLM — ne
-  voit que ce qui a été converti dans `[début, fin]`).
+- **Recording**: `records.section_start` / `section_end` (SQLite,
+  idempotent migration; pre-migration rows = `0` / `duration_secs`
+  = complete file), `PipelineOutput.sectionStart` / `sectionEnd`
+  (camelCase); the re-summary (F16) **preserves** the original section;
+  Result page footer: `section mm:ss → mm:ss` or `fichier complet`
+  ("full file").
+- **Backend**: `run_pipeline` takes `section_start` / `section_end`
+  (`Option<f64>`), bounded to the probed duration (`effective_section`) —
+  sentinel `end = 0` = "up to the end", empty section (end ≤
+  start) = clear error.
+- **Status**: code in place (Rust + frontend + E2E `tldl-e2e section`
+  green: section [20 %, 80 %] on `jfk.wav` — bounds reported,
+  segments in the section, text shorter than the complete);
+  **validated in the app**: pre-listen + sliders → trim — the
+  transcription only covers the section (the ASR — and thus the LLM —
+  only sees what was converted in `[start, end]`).
 
-### F15 — Contextes de prompt ✅
+### F15 — Prompt contexts ✅
 
-L'utilisateur choisit ou crée un contexte de résumé avant de demander
-une transcription ; favoris pour la réutilisation rapide ; page dédiée
-à la création / gestion.
+The user picks or creates a summary context before requesting
+a transcription; favorites for quick reuse; dedicated page
+for creation / management.
 
-- **Choix à l'import** : sélecteur « Contexte de résumé » (valeur par
-  défaut = prompt « rencontre » de l'architecture §5.1) + création
-  rapide (nom + instructions) sans quitter la page.
-- **Page « Contextes »** : création, modification, suppression
-  (confirmée), favoris ★ épinglés en tête de liste.
-- **Injection** : le contexte **remplace le format par défaut**
-  (Synthèse / Points clés / Décisions / Actions) dans le prompt LLM —
-  cf. architecture.md §5.1 ; le binaire `tldl-llm` n'est pas modifié
-  (il lit le prompt complet depuis son fichier).
-- **Portée** : le contexte n'agit que sur le **résumé** (étape LLM) —
-  la transcription reste fidèle à l'audio ; rappelé dans le code
-  (commentaires `commands` / `pipeline` / `llm::build_prompt`).
-- **Traçabilité** : le nom du contexte est consigné dans l'historique
-  (`records.context_name`), affiché sur la ligne d'historique, dans la
-  liste « Résumés de ce fichier » de la page Résultat et son pied de
-  page.
-- **Stockage** : table SQLite `contexts` (même base que l'historique —
+- **Choice at import**: `Contexte de résumé` picker (default value
+  = the "meeting" prompt of architecture §5.1) + quick
+  creation (name + instructions) without leaving the page.
+- **`Contextes` page**: create, edit, delete
+  (confirmed), favorites ★ pinned at the top of the list.
+- **Injection**: the context **replaces the default format**
+  (`Synthèse` / `Points clés` / `Décisions` / `Actions à venir`) in the LLM
+  prompt — cf. architecture.md §5.1; the `tldl-llm` binary is not modified
+  (it reads the full prompt from its file).
+- **Scope**: the context only acts on the **summary** (LLM step) —
+  the transcription stays faithful to the audio; restated in the code
+  (comments in `commands` / `pipeline` / `llm::build_prompt`).
+- **Traceability**: the context name is recorded in the history
+  (`records.context_name`), displayed on the history row, in the
+  `Résumés de ce fichier` list of the Result page and its footer.
+- **Storage**: SQLite `contexts` table (same DB as the history —
   F7).
-- **Statut** : code en place (storage + prompt + UI + E2E
-  `tldl-e2e contexts`) ; validé dans l'app (sélecteur à l'import + page
-  Contextes — confirmé par l'utilisateur).
+- **Status**: code in place (storage + prompt + UI + E2E
+  `tldl-e2e contexts`); validated in the app (picker at import +
+  Contextes page — confirmed by the user).
 
-### F16 — Re-résumer sans re-transcrire ✅
+### F16 — Re-summarize without re-transcribing ✅
 
-Si un fichier a déjà été analysé, l'utilisateur est averti au choix du
-chemin : il peut **re-résumer sans re-transcrire**, forcer une nouvelle
-analyse, ou être redirigé vers le résultat existant (plusieurs résumés
-peuvent coexister pour un même fichier — transcription unique,
-résumés selon les contextes).
+If a file has already been analyzed, the user is warned at the path
+choice: they can **re-summarize without re-transcribing**, force a new
+analysis, or be redirected to the existing result (multiple summaries
+can coexist for the same file — unique transcription,
+summaries per context).
 
-- **Commande** : `history_for_file` (Rust) → `storage::find_by_file`
-  (`WHERE file=?1 ORDER BY id DESC`, le plus récent d'abord).
-- **Flux ImportPage** : au choix du chemin → `historyForFile` ; si
-  trouvé → carte « **Résumer à nouveau sans re-transcrire** » /
-  « Ouvrir le résultat existant » (redirection `toOutput`) / « Forcer
-  une nouvelle analyse » (pipeline complet, re-transcription incluse) ;
-  bouton « Lancer la synthèse » désactivé tant que l'utilisateur n'a
-  pas tranché.
-- **Re-résumé sans re-transcrire** : cette option relance **seule
-  l'étape LLM** sur la transcription stockée — commande
-  `re_summarize` (Rust) : relit `records.transcription_json` de
-  l'enregistrement le plus récent (repli texte seul pour les lignes
-  pré-migration), `pipeline::re_summary` (pas de sonde, pas de
-  conversion, pas d'ASR) avec le **contexte sélectionné**, et consigne
-  un **nouvel** enregistrement (même transcription, nouveau résumé) ;
-  en cas d'erreur LLM, aucun enregistrement n'est créé (l'ancien reste
-  intact). Modèle/device : config courante (F10). Progression
-  réutilisée (`pipeline-progress`, étapes `llm` → `done`).
-- **Re-résumé depuis le résultat** : même action sur la page Résultat —
-  sélecteur de contexte + bouton « Relancer le résumé » (LLM seul) ;
-  l'enregistrement ouvert est identifié par son id (traçé dans
-  `App`) ; le résultat affiché est remplacé par le nouvel
-  enregistrement (transcription et lecteur conservés).
-- **Résumés par contexte (page Résultat)** : tous les résumés d'un même
-  fichier sont conservés — chaque re-résumé en consigne un **nouvel**
-  enregistrement ; la page les liste (« Résumés de ce fichier » :
-  contexte, date, LLM, device — le résultat affiché est repéré
-  `current`, clic = l'ouvrir sans recalcul via `get_history`), bouton
-  « Supprimer » par ligne (confirmation in-app, `delete_history`) ;
-  le pied de page indique le contexte + la date du résumé affiché.
-- **`toOutput` partagé** : `toOutput(r: HistoryRecord): PipelineOutput`
-  dans `src/api/tauri.ts` (réutilisé par l'historique F7 + la
-  redirection F16), inclut `file: r.file`.
-- **Statut** : code en place (commande + test `find_by_file` + UI ;
-  re-résumé : `re_summarize` + `pipeline::re_summary` + test de
-  relecture `transcription_json` + E2E `tldl-e2e resummarize` — LLM
-  réel, GPU) ; validé dans l'app (confirmé par l'utilisateur).
+- **Command**: `history_for_file` (Rust) → `storage::find_by_file`
+  (`WHERE file=?1 ORDER BY id DESC`, most recent first).
+- **ImportPage flow**: at the path choice → `historyForFile`; if
+  found → card `Résumer à nouveau sans re-transcrire` /
+  `Ouvrir le résultat existant` (redirect `toOutput`) / `Forcer
+  une nouvelle analyse` (complete pipeline, re-transcription included);
+  button `Lancer la synthèse` disabled until the user has
+  decided.
+- **Re-summary without re-transcription**: this option re-runs **only
+  the LLM step** on the stored transcription — command
+  `re_summarize` (Rust): re-reads `records.transcription_json` of
+  the most recent record (text-only fallback for pre-migration
+  rows), `pipeline::re_summary` (no probe, no
+  conversion, no ASR) with the **selected context**, and records
+  a **new** record (same transcription, new summary);
+  on LLM error, no record is created (the old one stays
+  intact). Model/device: current config (F10). Progress
+  reused (`pipeline-progress`, steps `llm` → `done`).
+- **Re-summary from the result**: same action on the Result page —
+  context picker + button `Relancer le résumé` (LLM only);
+  the opened record is identified by its id (tracked in
+  `App`); the displayed result is replaced by the new
+  record (transcription and player preserved).
+- **Summaries per context (Result page)**: all the summaries of the same
+  file are kept — each re-summary records a **new**
+  record; the page lists them (`Résumés de ce fichier`:
+  context, date, LLM, device — the displayed result is flagged
+  `current`, click = open it without recomputation via `get_history`), button
+  `Supprimer` per row (in-app confirmation, `delete_history`);
+  the footer shows the context + date of the displayed summary.
+- **Shared `toOutput`**: `toOutput(r: HistoryRecord): PipelineOutput`
+  in `src/api/tauri.ts` (reused by the F7 history + the
+  F16 redirect), includes `file: r.file`.
+- **Status**: code in place (command + `find_by_file` test + UI;
+  re-summary: `re_summarize` + `pipeline::re_summary` +
+  `transcription_json` re-read test + E2E `tldl-e2e resummarize` — real
+  LLM, GPU); validated in the app (confirmed by the user).
 
-### F17 — Mode avancé : connecter des modèles via URL/IP ⏳
+### F17 — Advanced mode: connect models via URL/IP ⏳
 
-**Scope arrêté** : l'étape **résumé** pointe un **provider LLM distant
-(OpenAI-compatible)** au lieu du binaire `tldl-llm` local (llama.cpp) —
-ex. serveur local Ollama / llama-server (`http://localhost:11434/v1`),
-vLLM, LM Studio ou une API web. L'ASR reste local (whisper.cpp).
+**Decided scope**: the **summary** step points at a **remote LLM
+provider (OpenAI-compatible)** instead of the local `tldl-llm` binary (llama.cpp) —
+e.g. a local Ollama / llama-server (`http://localhost:11434/v1`),
+vLLM, LM Studio or a web API. ASR stays local (whisper.cpp).
 
-- **Opt-in « à ses risques »** : `Config.llm_provider`
-  (`Option<LlmProvider>` — `base_url`, `model`, `api_key` facultatif) —
-  `None` = LLM local par défaut : le 100 % local reste la valeur par
-  défaut. C'est le **seul cas** où l'app sort de la machine : le prompt
-  **et** le résumé transitent sur le réseau (avertissement affiché dans
-  l'UI).
-- **Branchement** : `llm::summarize` — si `LlmConfig.provider` =
-  `Some`, `summarize_remote` poste sur `{base_url}/chat/completions`
-  (reqwest blocking, `role: user`, `stream: false`) au lieu de spawner
-  `tldl-llm` (le binaire n'est **pas** cherché ni lancé) ; **même
-  prompt** que le LLM local (`build_prompt` — format « rencontre »,
-  contexte F15, intervenants F9). Pas de streaming en v1 : la
-  progression saute 0 → `max_tokens`.
-- **Dégradation gracie** : même pattern que le LLM absent (F4) — une
-  erreur (réseau, HTTP, réponse vide) passe en bannière
-  (`summary_error`), la transcription reste utilisable.
-- **Traçabilité** : le modèle rapporté (`PipelineOutput.llm_model`)
-  est celui du provider si actif, sinon l'id local.
-- **UI (« Mode avancé »)** : case « Résumer via un provider LLM
-  distant » — le provider est un **formulaire** : les champs Base URL /
-  Modèle (côté provider) / Clé API (facultatif) sont un brouillon,
-  persistés au clic **« Enregistrer »** (« Annuler » rétablit la config
-  persistée) — pas de sauvegarde au clavier (un provider à moitié rempli
-  ne doit pas être actif) ; l'avertissement réseau n'est affiché que
-  quand le mode est **réellement** actif (provider persisté).
-- **Statut** : code en place (branchement + E2E `tldl-e2e llm-remote` —
-  serveur local in-process, requête conforme, contenu reçu à
-  l'identique) ; à valider dans l'app (case « Mode avancé »).
+- **Opt-in "at your own risk"**: `Config.llm_provider`
+  (`Option<LlmProvider>` — `base_url`, `model`, optional `api_key`) —
+  `None` = local LLM by default: 100 % local remains the default. This is the
+  **only case** where the app leaves the machine: the prompt
+  **and** the summary transit over the network (warning shown in the
+  UI).
+- **Wiring**: `llm::summarize` — if `LlmConfig.provider` =
+  `Some`, `summarize_remote` posts to `{base_url}/chat/completions`
+  (reqwest blocking, `role: user`, `stream: false`) instead of spawning
+  `tldl-llm` (the binary is **not** looked up nor launched); **same
+  prompt** as the local LLM (`build_prompt` — "meeting" format,
+  context F15, speakers F9). No streaming in v1: the
+  progress jumps 0 → `max_tokens`.
+- **Graceful degradation**: same pattern as the missing LLM (F4) — a
+  error (network, HTTP, empty response) goes to a banner
+  (`summary_error`), the transcription stays usable.
+- **Traceability**: the reported model (`PipelineOutput.llm_model`)
+  is the provider's if active, else the local id.
+- **UI (`Mode avancé`)**: checkbox `Résumer via un provider LLM
+  distant` — the provider is a **form**: the Base URL /
+  Model (provider side) / API key (optional) fields are a draft,
+  persisted on clicking `Enregistrer` (`Annuler` restores the
+  persisted config) — no save on typing (a half-filled
+  provider must not be active); the network warning is only shown
+  when the mode is **actually** active (provider persisted).
+- **Status**: code in place (wiring + E2E `tldl-e2e llm-remote` —
+  in-process local server, compliant request, content received
+  verbatim); to validate in the app (the `Mode avancé` checkbox).
 
-### F18 — Télécharger un modèle hors catalogue via une URL ⏳
+### F18 — Download an out-of-catalog model via a URL ⏳
 
-Dans le mode avancé : l'utilisateur fournit l'URL d'un modèle **autre
-que ceux conseillés** — il est enregistré et sélectionnable.
+In advanced mode: the user provides the URL of a model
+**other than the recommended ones** — it is registered and selectable.
 
-- **Commande** `download_custom_model(kind, id, name, size_mb, url)` :
-  le fichier est posé dans `models/` (même contrat que F11 — `.part` +
-  renommage atomique, annulation gérée) puis **enregistré** dans
+- **Command** `download_custom_model(kind, id, name, size_mb, url)`:
+  the file is placed in `models/` (same contract as F11 — `.part` +
+  atomic rename, cancellation handled) then **registered** in
   `Config.custom_models` (`id`, `kind`, `name`, `size_mb`).
-- **Sélecteur** : `list_models` merge le catalogue statique +
-  `custom_models` — le modèle apparaît au sélecteur et est
-  sélectionnable comme n'importe quel autre (ASR / LLM /
-  intervenants) ; disponibilité = existence du fichier.
-- **Garde-fous** : identifiant vide / nom vide / id déjà au catalogue /
-  id déjà enregistré refusés ; une annulation n'enregistre rien
-  (enregistrement seulement si le fichier est là).
-- **URL Hugging Face** (`hf_raw_url`) : un lien copié d'un navigateur est
-  souvent en `/blob/…` — cette URL sert la *page* du fichier (HTML), pas
-  le fichier. Le moteur le réécrit en `/resolve/…` (insensible à la
-  casse, casse du repo conservée) avant le téléchargement.
-- **Garde-fou taille** (`MIN_MODEL_BYTES` = 10 Mo) : un fichier de
-  quelques Ko est une page web (ex. un `/blob/` qui aurait échappé), pas
-  un modèle — refusé, retiré de `models/`, **pas** enregistré (le plus
-  petit modèle légitime du catalogue fait ~24 Mo).
-- **`custom_models` est propriétaire du backend** : seul
-  `download_custom_model` l'ajoute, seul `delete_model` le retire.
-  `set_config` (UI) ne le touche pas — le frontend étale une config qui
-  peut être périmée (ex. un choix de modèle posé après un
-  téléchargement) ; le champ est reporté de l'état courant
-  (`merge_owned_custom_models`, test unitaire). Supprimer un modèle
-  hors catalogue retire aussi son enregistrement (sinon il resterait
-  « à télécharger » sans jamais l'avoir été).
-- **UI (« Mode avancé »)** : type (LLM GGUF / ASR .bin / Intervenant
-  ONNX) + identifiant + nom + taille (Mo, affichée) + URL ; annulation
-  pendant le téléchargement (même événement `model-download-progress`
-  que F11) ; taille inconnue (0) affichée « taille n.c. », RAM omise
-  pour un modèle hors catalogue (pas de « 0 Go · 0 RAM »).
-- **Statut** : code en place (commande + UI + merge `list_models` +
-  garde-fous URL/taille) ; à valider dans l'app (téléchargement réel
-  d'un modèle hors catalogue).
+- **Picker**: `list_models` merges the static catalog +
+  `custom_models` — the model shows up in the picker and is
+  selectable like any other (ASR / LLM /
+  speakers); availability = file existence.
+- **Guards**: empty id / empty name / id already in the catalog /
+  id already registered refused; a cancellation records nothing
+  (registration only if the file is there).
+- **Hugging Face URL** (`hf_raw_url`): a link copied from a browser is
+  often `/blob/…` — this URL serves the *page* of the file (HTML), not
+  the file. The engine rewrites it to `/resolve/…` (case-insensitive,
+  repo case preserved) before the download.
+- **Size guard** (`MIN_MODEL_BYTES` = 10 MB): a file of
+  a few Ko is a web page (e.g. a `/blob/` that got through), not
+  a model — refused, removed from `models/`, **not** registered (the
+  smallest legitimate model in the catalog is ~24 MB).
+- **`custom_models` is backend-owned**: only
+  `download_custom_model` adds to it, only `delete_model` removes from it.
+  `set_config` (UI) does not touch it — the frontend sends a config that
+  can be stale (e.g. a model choice made after a
+  download); the field is reported from the current state
+  (`merge_owned_custom_models`, unit test). Deleting an
+  out-of-catalog model also removes its registration (otherwise it would
+  stay "to download" without ever having been).
+- **UI (`Mode avancé`)**: type (LLM GGUF / ASR .bin / Speakers
+  ONNX) + id + name + size (MB, shown) + URL;
+  cancellation during the download (same event `model-download-progress`
+  as F11); unknown size (0) shown as `taille n.c.` ("size n/a"), RAM omitted
+  for an out-of-catalog model (no "0 GB · 0 RAM").
+- **Status**: code in place (command + UI + `list_models` merge +
+  URL/size guards); to validate in the app (real download
+  of an out-of-catalog model).
 
-### F19 — Ranger les résultats dans des dossiers ✅
+### F19 — Filing results into folders ✅
 
-Dossiers créables par l'utilisateur pour trier les résultats ;
-**drag & drop** d'un résultat (ligne d'historique) vers un dossier, et
-d'un dossier vers un autre.
+Folders creatable by the user to sort the results;
+**drag & drop** of a result (history row) into a folder, and
+of a folder into another.
 
-- **Stockage (SQLite)** : table `folders` (nom, horodatage) + colonne
-  `records.folder_id` — **au plus un** dossier par enregistrement,
-  `NULL` = « Sans dossier » (état par défaut) ; migration idempotente à
-  l'ouverture ; **supprimer un dossier ne supprime aucun résultat**
-  (ses enregistrements repassent « Sans dossier ») ; le re-résumé
-  (F16) range le nouveau résumé dans le dossier d'origine.
-- **Commandes** : `create_folder`, `list_folders` (+ compte
-  d'enregistrements par dossier), `delete_folder`, `move_record`
-  (enregistrement → dossier, ou « Sans dossier » — erreur si
-  l'enregistrement ou le dossier est introuvable),
-  `move_file_to_folder` (rangement de **groupe** : tous les
-  enregistrements d'un même fichier — même transcription — d'un seul
-  `UPDATE`, **atomique** : le groupe n'est jamais partagé entre deux
-  dossiers ; erreur si le fichier ou le dossier est introuvable),
-  `list_history_folder` (vue d'un dossier, plus récents en premier).
-- **UI (historique)** : panneau latéral « Dossiers » — « Sans
-  dossier » + un item par dossier (compte de lignes, « Suppr. » avec
-  confirmation in-app — ses résultats repassent « Sans dossier »),
-  création rapide (le nouveau dossier s'ouvre) ; la liste affiche le
-  contenu du dossier ouvert (défaut : « Sans dossier ») ; les lignes
-  sont **glissables** (drag & drop par **pointeur** —
+- **Storage (SQLite)**: `folders` table (name, timestamp) + `records.folder_id` column —
+  **at most one** folder per record,
+  `NULL` = `Sans dossier` (default state); idempotent migration on
+  open; **deleting a folder deletes no result**
+  (its records go back to `Sans dossier`); the re-summary
+  (F16) files the new summary into the original folder.
+- **Commands**: `create_folder`, `list_folders` (+
+  record count per folder), `delete_folder`, `move_record`
+  (record → folder, or `Sans dossier` — error if
+  the record or the folder is not found),
+  `move_file_to_folder` (**group** filing: all the
+  records of the same file — same transcription — in a single
+  `UPDATE`, **atomic**: the group is never split between two
+  folders; error if the file or the folder is not found),
+  `list_history_folder` (view of a folder, most recent first).
+- **UI (history)**: `Dossiers` side panel — `Sans
+  dossier` + one item per folder (row count, `Suppr.` with
+  in-app confirmation — its results go back to `Sans dossier`),
+  quick creation (the new folder opens); the list shows the
+  content of the opened folder (default: `Sans dossier`); the rows
+  are **draggable** (drag & drop by **pointer** —
   `pointerdown/pointermove/pointerup` + hit-test `elementFromPoint` +
-  ghost ; **pas** de drag & drop HTML5, disputé par la cible native de
-  wry dès que `dragDropEnabled: true`, cf. F1 — les deux UX
-  coexistent) vers un dossier ou « Sans dossier » (cible surlignée au
-  survol) ; sélecteur « ranger dans un dossier » par ligne
-  (alternative au glisser-déposer) ; l'en-tête d'un groupe (tous les
-  résumés d'une même transcription) est glissable lui aussi — le
-  groupe se déplace entier, jamais à moitié — + sélecteur « ranger le
-  groupe » (si le groupe est partagé entre dossiers, l'état « Groupe
-  partagé… » s'affiche jusqu'au prochain rangement) ; la recherche
-  plein texte (F7) reste **globale** (tous dossiers).
-- **UI (résultat)** : sélecteur « Rangement » du résultat affiché (même
-  commande `move_record` ; l'enregistrement est identifié par son id
-  traçé dans `App`).
-- **Statut** : code en place (storage + test `roundtrip_folders` +
-  commandes + UI + E2E `tldl-e2e folders`) ; frontend vert ; validé
-  dans l'app (confirmé par l'utilisateur).
+  ghost; **no** HTML5 drag & drop, claimed by the native target of
+  wry as soon as `dragDropEnabled: true`, cf. F1 — the two UX
+  coexist) into a folder or `Sans dossier` (target highlighted on
+  hover); `ranger dans un dossier` picker per row
+  (alternative to drag & drop); the header of a group (all the
+  summaries of the same transcription) is draggable itself — the
+  group moves as a whole, never half — + `ranger le
+  groupe` picker (if the group is shared between folders, the `Groupe
+  partagé…` state shows until the next filing); the full-text
+  search (F7) stays **global** (all folders).
+- **UI (result)**: `Rangement` picker of the displayed result (same
+  command `move_record`; the record is identified by its id
+  tracked in `App`).
+- **Status**: code in place (storage + `roundtrip_folders` test +
+  commands + UI + E2E `tldl-e2e folders`); frontend green; validated
+  in the app (confirmed by the user).
+
+### F20 — Multilingual (FR/EN): interface + processing language ⏳
+
+**A single notion of language**: `config.language` (auto / fr / en)
+drives everything — the **ASR bias** (F3), the **summary prompt** (F4) and the
+**language of the interface**. No second field added.
+
+- **Interface (frontend)**: FR/EN string tables **without an i18n lib**
+  (`src/i18n.ts`) — a `t(key, vars?)` function (interpolation
+  tokens `{nom}`) + minimal React context (`I18nContext`); `App`
+  derives the interface language from `config.language` (**`auto` → FR** — FR
+  by default; `en` → EN) and injects it, pages/components consume via
+  `useT()`; the `<html lang>` attribute follows the current language.
+- **First launch**: the default language is **the system's** —
+  the webview reads `navigator.language` (`fr-FR`, `en-US`…) → `fr` /
+  `en`, else `auto` unchanged (FR interface); persisted in the config.
+  One-shot: marker in the webview's localStorage + only if
+  `language` is still `auto` (the user has not changed it).
+- **Empty recorded default context** (F15/F16): when no context
+  is selected, `records.context_name` is **empty** — the
+  default-context label is translated by the UI, not
+  frozen in FR in the data; prior records (FR label
+  frozen in `context_name` — the stored value `Contexte par défaut`)
+  are **normalized at display**
+  (`isDefaultContext`) — rendered as the default context (same
+  for the JSON export: empty context for the default).
+- **Summary prompt (backend)**: `llm::build_prompt` takes
+  `language: &str` (architecture §5.1) — the prompt is written **in the
+  target language** (no FR/EN mixing):
+  - `fr`: FR prompt + `produis le résumé en français` (quoted
+    prompt example);
+  - `en`: fully EN prompt (sections Summary / Key points /
+    Decisions / Upcoming actions) + `produce the summary in English`;
+  - `auto` (and unknown codes): FR prompt + `reste dans la langue de la
+    transcription` — pre-F20 behavior, unchanged.
+  Implementation: `FR_PROMPTS` / `EN_PROMPTS` (`&'static Prompts`) +
+  `rules(language)` for the output language.
+- **Re-summary (F16)**: `re_summarize` **reads `language` from the config**
+  (previously omitted) → `pipeline::re_summary` → `llm::summarize` — a
+  re-summary follows the language selected at re-summary time.
+- **ASR unchanged**: same original semantics — `config.language` →
+  `AsrConfig.language` → C shim (`tldl_whisper_transcribe_s16`), empty
+  string = auto; already validated E2E (`TLDL_E2E_LANG`).
+- **Status**: code in place (backend `llm`/`pipeline`/`commands` + 4
+  unit tests of the prompt per language; frontend `src/i18n.ts` + all
+  the pages); `cargo test --lib` 38/38; frontend `tsc` + `vite` green;
+  to validate in the app (EN interface + summary in English).

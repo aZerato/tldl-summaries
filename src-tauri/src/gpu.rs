@@ -1,43 +1,43 @@
-//! Accélération GPU (F10) : détection des devices ggml + résolution
-//! CPU/GPU avec bascule CPU si le GPU demandé est absent.
+//! GPU acceleration (F10): ggml device detection + CPU/GPU resolution,
+//! with a CPU fallback if the requested GPU is absent.
 //!
-//! C3 (« Sobre mais performant : GPU optionnel, CPU viable ») : le backend
-//! GPU est activé au *build* (variable `TLDL_GPU` — cf. `build.rs`), jamais
-//! par défaut. La détection ci-dessous interroge le registre de devices
-//! du ggml de whisper.cpp, lié dans l'app (`src/asr/mod.rs`) : les symboles
-//! `ggml_backend_dev_*` y sont résolus. Sur une build CPU-only (défaut),
-//! seul le device CPU est présent et la résolution retombe toujours sur le
-//! CPU — le même binaire reste viable sans GPU.
+//! C3 ("Lean but performant: optional GPU, viable CPU"): the GPU backend
+//! is enabled at *build* time (`TLDL_GPU` variable — see `build.rs`), never
+//! by default. The detection below queries the device registry of the ggml
+//! of whisper.cpp, linked in the app (`src/asr/mod.rs`): the
+//! `ggml_backend_dev_*` symbols are resolved there. On a CPU-only build
+//! (the default), only the CPU device is present and resolution always
+//! falls back to the CPU — the same binary stays viable without a GPU.
 
 use serde::Serialize;
 use std::os::raw::c_char;
 
-/// Un device ggml disponible (CPU, GPU, iGPU…).
+/// An available ggml device (CPU, GPU, iGPU…).
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceInfo {
-    /// Nom lisible (ex. « CPU », « NVIDIA GeForce RTX 4060 »).
+    /// Readable name (e.g. "CPU", "NVIDIA GeForce RTX 4060").
     pub name: String,
-    /// « cpu » | « gpu » | « igpu » | « accel ».
+    /// "cpu" | "gpu" | "igpu" | "accel".
     pub kind: String,
 }
 
-/// Résultat de la résolution du device pour un pipeline.
+/// Result of the device resolution for a pipeline.
 #[derive(Debug, Clone)]
 pub struct DeviceResolution {
-    /// Nom du device résolu (ex. « CPU », « NVIDIA … »).
+    /// Name of the resolved device (e.g. "CPU", "NVIDIA …").
     pub name: String,
-    /// « cpu » | « gpu ».
+    /// "cpu" | "gpu".
     pub kind: String,
-    /// ASR (whisper `use_gpu`) : `true` si GPU.
+    /// ASR (whisper `use_gpu`): `true` if GPU.
     pub use_gpu: bool,
-    /// LLM (llama `n_gpu_layers`) : `-1` = toutes les couches, `0` = CPU.
+    /// LLM (llama `n_gpu_layers`): `-1` = all layers, `0` = CPU.
     pub n_gpu_layers: i32,
-    /// `true` si le GPU était demandé mais absent (bascule CPU — C3).
+    /// `true` if the GPU was requested but absent (CPU fallback — C3).
     pub fallback: bool,
 }
 
-/// Liste des devices ggml disponibles (exposée à l'UI — F10).
+/// List of the available ggml devices (exposed to the UI — F10).
 pub fn list_devices() -> Vec<DeviceInfo> {
     let n = unsafe { ffi::ggml_backend_dev_count() };
     let mut out = Vec::new();
@@ -54,12 +54,12 @@ pub fn list_devices() -> Vec<DeviceInfo> {
             3 => "accel",
             _ => "autre",
         };
-        // Le nom lisible d'un device ggml est dans `description` : le vrai
-        // nom du processeur pour le CPU (ex. « Intel(R) Core(TM) i9-14900K »),
-        // le nom du GPU pour un CUDA/iGPU (ex. « NVIDIA GeForce RTX 4070 Ti
-        // SUPER ») ; `name` n'y est que le slug backend (« CPU », « CUDA0 »).
-        // On préfère `description` quand elle est fournie, sinon on retombe
-        // sur `name` (ex. « CPU » si le nom du processeur est inconnu).
+        // The readable name of a ggml device is in `description`: the real
+        // processor name for the CPU (e.g. "Intel(R) Core(TM) i9-14900K"),
+        // the GPU name for a CUDA/iGPU (e.g. "NVIDIA GeForce RTX 4070 Ti
+        // SUPER"); `name` is only the backend slug there ("CPU", "CUDA0").
+        // Prefer `description` when it is provided, otherwise fall back to
+        // `name` (e.g. "CPU" if the processor name is unknown).
         let name = cstr(unsafe { ffi::ggml_backend_dev_name(d) });
         let description = cstr(unsafe { ffi::ggml_backend_dev_description(d) });
         let display = if !description.is_empty() {
@@ -79,10 +79,10 @@ pub fn list_devices() -> Vec<DeviceInfo> {
     out
 }
 
-/// Résout le device pour un pipeline (F10) :
-/// - `use_gpu = false` → CPU forcé ;
-/// - `use_gpu = true` → le premier device GPU/iGPU détecté, sinon bascule CPU
-///   (`fallback = true`) si la build ou la machine n'en a pas.
+/// Resolves the device for a pipeline (F10):
+/// - `use_gpu = false` → CPU forced;
+/// - `use_gpu = true` → the first detected GPU/iGPU device, otherwise a CPU
+///   fallback (`fallback = true`) if the build or the machine has none.
 pub fn resolve(use_gpu: bool) -> DeviceResolution {
     if !use_gpu {
         return DeviceResolution {
@@ -104,7 +104,7 @@ pub fn resolve(use_gpu: bool) -> DeviceResolution {
             };
         }
     }
-    // GPU demandé mais absent (build CPU-only ou pas de device) : bascule CPU.
+    // GPU requested but absent (CPU-only build or no device): CPU fallback.
     DeviceResolution {
         name: "CPU".to_string(),
         kind: "cpu".into(),
@@ -114,7 +114,7 @@ pub fn resolve(use_gpu: bool) -> DeviceResolution {
     }
 }
 
-/// Lit une `const char*` nul-terminée en `String` (vide si `NULL`).
+/// Reads a nul-terminated `const char*` into a `String` (empty if `NULL`).
 fn cstr(p: *const c_char) -> String {
     if p.is_null() {
         return String::new();
@@ -122,10 +122,10 @@ fn cstr(p: *const c_char) -> String {
     unsafe { std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned() }
 }
 
-/// Déclarations FFI du registre de devices ggml (whisper.cpp, lié dans l'app).
+/// FFI declarations of the ggml device registry (whisper.cpp, linked in the app).
 ///
-/// Le type device est opaque (pointeur) : on n'a besoin que de fonctions
-/// scalaires + `const char*`, pas de layout de struct — pas de shim C requis.
+/// The device type is opaque (a pointer): only scalar functions +
+/// `const char*` are needed, no struct layout — no C shim required.
 mod ffi {
     use std::os::raw::{c_char, c_int, c_void};
 

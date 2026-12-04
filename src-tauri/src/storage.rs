@@ -1,45 +1,46 @@
-//! Historique local des traitements (SQLite) — F7 —, contextes de prompt
-//! (F15) et dossiers de rangement (F19).
+//! Local history of the runs (SQLite) — F7 —, prompt contexts
+//! (F15) and filing folders (F19).
 //!
-//! Chaque pipeline réussi est automatiquement consigné : fichier, horodatage
-//! Unix (secondes, formaté côté frontend), durée, modèles, nom du contexte
-//! de prompt utilisé (F15), texte intégral, JSON complet de la transcription
-//! (segments horodatés, pour la réouverture — F5) et résumé Markdown.
+//! Every successful pipeline is automatically recorded: file, Unix
+//! timestamp (seconds, formatted on the frontend), duration, models,
+//! name of the prompt context used (F15), full text, full JSON of the
+//! transcription (timestamped segments, for the re-opening — F5) and
+//! Markdown summary.
 //!
-//! Les bases créées avant les colonnes `transcription_json` /
-//! `context_name` sont migrées à l'ouverture (`ALTER TABLE`, idempotent).
+//! Databases created before the `transcription_json` / `context_name`
+//! columns are migrated on open (`ALTER TABLE`, idempotent).
 
 use rusqlite::{params, Connection};
 use serde::Serialize;
 use std::path::Path;
 
-/// Contexte de prompt (F15) : instructions de **résumé** réutilisables —
-/// n'agit que sur l'étape LLM, jamais sur la transcription.
+/// Prompt context (F15): reusable **summary** instructions —
+/// only affects the LLM step, never the transcription.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptContext {
     pub id: i64,
     pub name: String,
-    /// Instructions injectées dans le prompt LLM (vide = contexte « rencontre »).
+    /// Instructions injected into the LLM prompt (empty = "meeting" context).
     pub instructions: String,
-    /// Réutilisation rapide (épinglé en tête de liste).
+    /// Quick reuse (pinned at the head of the list).
     pub is_favorite: bool,
-    /// Horodatage Unix (secondes) — formaté côté frontend.
+    /// Unix timestamp (seconds) — formatted on the frontend.
     pub created: i64,
 }
 
-/// Dossier de rangement (F19) : les résultats de l'historique sont rangés
-/// dans **au plus un** dossier ; `records.folder_id = NULL` = « Sans
-/// dossier ». La suppression d'un dossier ne supprime aucun résultat :
-/// ses enregistrements repassent « Sans dossier ».
+/// Filing folder (F19): the results of the history are filed in
+/// **at most one** folder; `records.folder_id = NULL` = "No folder".
+/// Deleting a folder deletes no result: its records go back to "No
+/// folder".
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Folder {
     pub id: i64,
     pub name: String,
-    /// Horodatage Unix (secondes) — formaté côté frontend.
+    /// Unix timestamp (seconds) — formatted on the frontend.
     pub created: i64,
-    /// Nombre d'enregistrements rangés dans ce dossier.
+    /// Number of records filed in this folder.
     pub count: i64,
 }
 
@@ -48,29 +49,29 @@ pub struct Folder {
 pub struct HistoryRecord {
     pub id: i64,
     pub file: String,
-    /// Horodatage Unix (secondes) — formaté côté frontend.
+    /// Unix timestamp (seconds) — formatted on the frontend.
     pub created: i64,
     pub duration_secs: f64,
     pub asr_model: String,
     pub llm_model: String,
-    /// Device de calcul utilisé (F10) ; vide sur les lignes écrites
-    /// avant la migration.
+    /// Compute device used (F10); empty on rows written before the
+    /// migration.
     pub device: String,
-    /// Nom du contexte de prompt utilisé (F15) ; vide sur les lignes
-    /// écrites avant la migration.
+    /// Name of the prompt context used (F15); empty on rows written
+    /// before the migration.
     pub context_name: String,
     pub transcription: String,
-    /// JSON complet du `Transcription` (texte + segments + langue) ;
-    /// `None` sur les lignes écrites avant la migration.
+    /// Full JSON of the `Transcription` (text + segments + language);
+    /// `None` on rows written before the migration.
     pub transcription_json: Option<String>,
     pub summary_markdown: String,
-    /// Dossier de rangement (F19) ; `None` = « Sans dossier ».
+    /// Filing folder (F19); `None` = "No folder".
     pub folder_id: Option<i64>,
-    /// F14 : début de la section traitée, dans le fichier source (s).
-    /// `0.0` sur les lignes écrites avant la migration (= fichier complet).
+    /// F14: start of the processed section, in the source file (s).
+    /// `0.0` on rows written before the migration (= whole file).
     pub section_start: f64,
-    /// F14 : fin de la section traitée, dans le fichier source (s).
-    /// `= duration_secs` sur les lignes pré-migration (= fichier complet).
+    /// F14: end of the processed section, in the source file (s).
+    /// `= duration_secs` on pre-migration rows (= whole file).
     pub section_end: f64,
 }
 
@@ -114,8 +115,8 @@ impl Storage {
         Ok(Self { conn })
     }
 
-    /// Migration idempotente : ajoute les colonnes manquantes aux bases
-    /// existantes (`transcription_json` — F7, `device` — F10,
+    /// Idempotent migration: adds the missing columns to existing
+    /// databases (`transcription_json` — F7, `device` — F10,
     /// `context_name` — F15, `folder_id` — F19).
     fn migrate(conn: &Connection) -> Result<(), String> {
         let cols = Self::table_columns(conn, "records")?;
@@ -139,8 +140,8 @@ impl Storage {
                 .execute_batch("ALTER TABLE records ADD COLUMN folder_id INTEGER")
                 .map_err(|e| e.to_string())?;
         }
-        // F14 : section traitée. Sur les lignes pré-migration : `0` et
-        // `duration_secs` (= fichier complet) — re-dérivables des segments.
+        // F14: processed section. On pre-migration rows: `0` and
+        // `duration_secs` (= whole file) — re-derivable from the segments.
         if !cols.contains(&"section_start".to_string()) {
             conn
                 .execute_batch("ALTER TABLE records ADD COLUMN section_start REAL NOT NULL DEFAULT 0")
@@ -154,7 +155,7 @@ impl Storage {
         Ok(())
     }
 
-    /// Colonnes existantes d'une table (pour les migrations idempotentes).
+    /// Existing columns of a table (for the idempotent migrations).
     fn table_columns(conn: &Connection, table: &str) -> Result<Vec<String>, String> {
         let mut st = conn
             .prepare(&format!("PRAGMA table_info({table})"))
@@ -169,11 +170,11 @@ impl Storage {
         Ok(cols)
     }
 
-    /// Consigne un traitement réussi ; renvoie l'id de la ligne.
-    /// `device` : device de calcul utilisé (F10) ; `context_name` : nom du
-    /// contexte de prompt (F15), vide si défaut. `section_start`/`section_end`
-    /// : bornes absolues de la section traitée, dans le fichier source (F14) ;
-    /// `0`/`duration_secs` = fichier complet.
+    /// Records a successful run; returns the row id.
+    /// `device`: compute device used (F10); `context_name`: name of the
+    /// prompt context (F15), empty if default. `section_start`/`section_end`:
+    /// absolute bounds of the processed section, in the source file (F14);
+    /// `0`/`duration_secs` = whole file.
     pub fn save(
         &self,
         file: &str,
@@ -212,7 +213,7 @@ impl Storage {
         Ok(self.conn.last_insert_rowid())
     }
 
-    /// Plus récents en premier.
+    /// Newest first.
     pub fn list(&self, limit: i64) -> Result<Vec<HistoryRecord>, String> {
         let mut st = self
             .conn
@@ -233,7 +234,7 @@ impl Storage {
         Ok(out)
     }
 
-    /// Enregistrement complet (réouverture — F7).
+    /// Full record (re-opening — F7).
     pub fn get(&self, id: i64) -> Result<HistoryRecord, String> {
         let mut st = self
             .conn
@@ -252,9 +253,9 @@ impl Storage {
         Err("enregistrement introuvable".to_string())
     }
 
-    /// Résultats déjà produits pour un fichier (F16) — plus récents en
-    /// premier. Un même fichier peut avoir plusieurs enregistrements
-    /// (analyses distinctes selon les contextes de prompt — F15).
+    /// Results already produced for a file (F16) — newest first. A
+    /// same file can have several records (distinct analyses per prompt
+    /// context — F15).
     pub fn find_by_file(&self, file: &str) -> Result<Vec<HistoryRecord>, String> {
         let mut st = self
             .conn
@@ -275,7 +276,7 @@ impl Storage {
         Ok(out)
     }
 
-    /// Recherche plein texte (fichier, transcription, résumé) — F7.
+    /// Full-text search (file, transcription, summary) — F7.
     pub fn search(&self, query: &str) -> Result<Vec<HistoryRecord>, String> {
         let q = format!("%{}%", escape_like(query));
         let mut st = self
@@ -300,7 +301,7 @@ impl Storage {
         Ok(out)
     }
 
-    /// Supprime un enregistrement de l'historique (F7) ; erreur si introuvable.
+    /// Deletes a history record (F7); error if not found.
     pub fn delete_record(&self, id: i64) -> Result<(), String> {
         let n = self
             .conn
@@ -312,9 +313,9 @@ impl Storage {
         Ok(())
     }
 
-    // --- Dossiers de rangement (F19) ---
+    // --- Filing folders (F19) ---
 
-    /// Crée un dossier ; renvoie l'id de la ligne.
+    /// Creates a folder; returns the row id.
     pub fn create_folder(&self, name: &str) -> Result<i64, String> {
         self.conn
             .execute(
@@ -325,16 +326,15 @@ impl Storage {
         Ok(self.conn.last_insert_rowid())
     }
 
-    /// Liste des dossiers (ordre de création) + nombre d'enregistrements
-    /// rangés dans chacun.
+    /// List of folders (creation order) + record count filed in each.
     pub fn list_folders(&self) -> Result<Vec<Folder>, String> {
         let mut st = self
             .conn
             .prepare(
                 "SELECT f.id, f.name, f.created,
-                       (SELECT COUNT(*) FROM records r WHERE r.folder_id = f.id)
-                  FROM folders f
-                  ORDER BY f.id ASC",
+                        (SELECT COUNT(*) FROM records r WHERE r.folder_id = f.id)
+                   FROM folders f
+                   ORDER BY f.id ASC",
             )
             .map_err(|e| e.to_string())?;
         let rows = st
@@ -347,8 +347,8 @@ impl Storage {
         Ok(out)
     }
 
-    /// Supprime un dossier (F19) ; ses enregistrements repassent « Sans
-    /// dossier » (jamais supprimés). Erreur si introuvable.
+    /// Deletes a folder (F19); its records go back to "No folder"
+    /// (never deleted). Error if not found.
     pub fn delete_folder(&self, id: i64) -> Result<(), String> {
         self.conn
             .execute(
@@ -366,9 +366,8 @@ impl Storage {
         Ok(())
     }
 
-    /// Rangement (F19) : déplace un enregistrement vers un dossier, ou vers
-    /// « Sans dossier » (`None`). Erreur si l'enregistrement ou le dossier
-    /// est introuvable.
+    /// Filing (F19): moves a record to a folder, or to "No folder"
+    /// (`None`). Error if the record or the folder is not found.
     pub fn move_record(&self, id: i64, folder_id: Option<i64>) -> Result<(), String> {
         if let Some(f) = folder_id {
             let c: i64 = self
@@ -396,12 +395,11 @@ impl Storage {
         Ok(())
     }
 
-    /// Rangement de groupe (F19) : déplace **tous** les enregistrements
-    /// d'un fichier (même transcription, un groupe de résumés) vers un
-    /// dossier ou « Sans dossier » (`None`) — **atomique** (un seul
-    /// `UPDATE`) : le groupe n'est jamais partagé entre deux dossiers.
-    /// Renvoie le nombre d'enregistrements déplacés ; erreur si le
-    /// fichier ou le dossier est introuvable.
+    /// Group filing (F19): moves **all** the records of a file (same
+    /// transcription, one group of summaries) to a folder or "No folder"
+    /// (`None`) — **atomic** (a single `UPDATE`): the group is never split
+    /// across two folders. Returns the number of records moved; error if
+    /// the file or the folder is not found.
     pub fn move_file_records(
         &self,
         file: &str,
@@ -433,8 +431,8 @@ impl Storage {
         Ok(n as usize)
     }
 
-    /// Enregistrements rangés dans un dossier (F19) — `None` = « Sans
-    /// dossier ». Plus récents en premier.
+    /// Records filed in a folder (F19) — `None` = "No folder". Newest
+    /// first.
     pub fn list_in_folder(
         &self,
         folder_id: Option<i64>,
@@ -444,10 +442,10 @@ impl Storage {
             .conn
             .prepare(
                 "SELECT id, file, created, duration_secs, asr_model, llm_model, device, context_name, transcription, transcription_json, summary_markdown, folder_id, section_start, section_end
-                  FROM records
-                  WHERE folder_id IS ?2
-                  ORDER BY id DESC
-                  LIMIT ?1",
+                 FROM records
+                 WHERE folder_id IS ?2
+                 ORDER BY id DESC
+                 LIMIT ?1",
             )
             .map_err(|e| e.to_string())?;
         let rows = st
@@ -460,9 +458,9 @@ impl Storage {
         Ok(out)
     }
 
-    // --- Contextes de prompt (F15) ---
+    // --- Prompt contexts (F15) ---
 
-    /// Liste des contextes — favoris d'abord, puis création.
+    /// List of contexts — favorites first, then creation.
     pub fn list_contexts(&self) -> Result<Vec<PromptContext>, String> {
         let mut st = self
             .conn
@@ -482,7 +480,7 @@ impl Storage {
         Ok(out)
     }
 
-    /// Contexte complet (résolution du prompt — F15).
+    /// Full context (prompt resolution — F15).
     pub fn get_context(&self, id: i64) -> Result<PromptContext, String> {
         let mut st = self
             .conn
@@ -501,7 +499,7 @@ impl Storage {
         Err("contexte introuvable".to_string())
     }
 
-    /// Crée un contexte ; renvoie l'id de la ligne.
+    /// Creates a context; returns the row id.
     pub fn create_context(&self, name: &str, instructions: &str) -> Result<i64, String> {
         self.conn
             .execute(
@@ -513,7 +511,7 @@ impl Storage {
         Ok(self.conn.last_insert_rowid())
     }
 
-    /// Met à jour un contexte (nom + instructions) ; erreur si introuvable.
+    /// Updates a context (name + instructions); error if not found.
     pub fn update_context(
         &self,
         id: i64,
@@ -533,7 +531,7 @@ impl Storage {
         Ok(())
     }
 
-    /// Supprime un contexte ; erreur si introuvable.
+    /// Deletes a context; error if not found.
     pub fn delete_context(&self, id: i64) -> Result<(), String> {
         let n = self
             .conn
@@ -545,7 +543,7 @@ impl Storage {
         Ok(())
     }
 
-    /// Bascule le statut favori (réutilisation rapide — F15).
+    /// Toggles the favorite status (quick reuse — F15).
     pub fn set_context_favorite(&self, id: i64, favorite: bool) -> Result<(), String> {
         let n = self
             .conn
@@ -561,16 +559,16 @@ impl Storage {
     }
 }
 
-/// Mappe une ligne `records` vers un `HistoryRecord` (ordre du SELECT, 12 colonnes).
+/// Maps a `records` row to a `HistoryRecord` (SELECT order, 12 columns).
 fn row_to_record(r: &rusqlite::Row) -> rusqlite::Result<HistoryRecord> {
-    // Colonne `created` en affinité TEXT : l'entier Unix y est stocké en
-    // texte — on lit en `String` puis on reparsé (robuste aux deux stockages).
+    // `created` column in TEXT affinity: the Unix integer is stored as
+    // text — read as `String` then re-parsed (robust to both storages).
     let created: String = r.get(2)?;
     let created: i64 = created
         .parse()
         .map_err(|_| rusqlite::Error::ToSqlConversionFailure("created".into()))?;
-    // `device` / `context_name` : NULL sur les lignes écrites avant la
-    // migration correspondante.
+    // `device` / `context_name`: NULL on rows written before the
+    // corresponding migration.
     let device: Option<String> = r.get(6)?;
     let context_name: Option<String> = r.get(7)?;
     Ok(HistoryRecord {
@@ -586,15 +584,15 @@ fn row_to_record(r: &rusqlite::Row) -> rusqlite::Result<HistoryRecord> {
         transcription_json: r.get(9)?,
         summary_markdown: r.get(10)?,
         folder_id: r.get(11)?,
-        // F14 : section traitée (bornes absolues du fichier source).
+        // F14: processed section (absolute bounds of the source file).
         section_start: r.get(12)?,
         section_end: r.get(13)?,
     })
 }
 
-/// Mappe une ligne `contexts` vers un `PromptContext` (ordre du SELECT, 5 colonnes).
+/// Maps a `contexts` row to a `PromptContext` (SELECT order, 5 columns).
 fn row_to_context(r: &rusqlite::Row) -> rusqlite::Result<PromptContext> {
-    // Idem `created` sur `records` : entier Unix stocké en texte.
+    // Same as `created` on `records`: Unix integer stored as text.
     let created: String = r.get(4)?;
     let created: i64 = created
         .parse()
@@ -608,9 +606,9 @@ fn row_to_context(r: &rusqlite::Row) -> rusqlite::Result<PromptContext> {
     })
 }
 
-/// Mappe une ligne `folders` vers un `Folder` (ordre du SELECT, 4 colonnes).
+/// Maps a `folders` row to a `Folder` (SELECT order, 4 columns).
 fn row_to_folder(r: &rusqlite::Row) -> rusqlite::Result<Folder> {
-    // Idem `created` sur `records` : entier Unix stocké en texte.
+    // Same as `created` on `records`: Unix integer stored as text.
     let created: String = r.get(2)?;
     let created: i64 = created
         .parse()
@@ -623,12 +621,13 @@ fn row_to_folder(r: &rusqlite::Row) -> rusqlite::Result<Folder> {
     })
 }
 
-/// Échappe les jokers LIKE (`\`, `%`, `_`) pour la recherche plein texte.
+/// Escapes the LIKE wildcards (`\`, `%`, `_`) for the full-text search.
 fn escape_like(q: &str) -> String {
     q.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
 }
 
-/// Horodatage Unix (secondes) — colonne `created`, formatée côté frontend.
+/// Unix timestamp (seconds) — `created` column, formatted on the
+/// frontend.
 pub fn now_epoch() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -700,16 +699,15 @@ mod tests {
         assert_eq!(s2[0].id, b);
         assert!(st.search("inexistant-xyz").expect("search").is_empty());
 
-        // F10 : le device est consigné et relitu.
+        // F10: the device is recorded and re-read.
         assert_eq!(rows[0].device, "NVIDIA GeForce RTX 4060");
         assert_eq!(rows[1].device, "CPU");
-        // F15 : le nom de contexte est consigné et relitu.
+        // F15: the context name is recorded and re-read.
         assert_eq!(rows[0].context_name, "Contrôle qualité");
         assert_eq!(rows[1].context_name, "Contexte par défaut");
 
-        // F16 : les résultats existants d'un fichier — un même fichier peut
-        // porter plusieurs analyses (contextes différents) ; le plus récent
-        // en premier.
+        // F16: the existing results of a file — a same file can carry
+        // several analyses (different contexts); the newest first.
         let c = st
             .save(
                 "a.wav",
@@ -725,24 +723,24 @@ mod tests {
                 0.0,
                 12.0,
             )
-            .expect("save c (même fichier que a)");
+            .expect("save c (same file as a)");
         let by_file = st.find_by_file("a.wav").expect("find a.wav");
         assert_eq!(by_file.len(), 2);
-        assert_eq!(by_file[0].id, c, "le plus récent doit précéder");
+        assert_eq!(by_file[0].id, c, "the newest must precede");
         assert_eq!(by_file[1].id, a);
         assert_eq!(st.find_by_file("inexistant-xyz").expect("find").len(), 0);
 
-        // F7 : suppression d'un enregistrement (double = erreur).
+        // F7: deletion of a record (double = error).
         st.delete_record(a).expect("delete a");
-        assert!(st.get(a).is_err(), "a supprimé");
-        assert!(st.delete_record(a).is_err(), "double suppression");
-        assert_eq!(st.list(50).expect("list").len(), 2, "b + c restants");
+        assert!(st.get(a).is_err(), "a deleted");
+        assert!(st.delete_record(a).is_err(), "double deletion");
+        assert_eq!(st.list(50).expect("list").len(), 2, "b + c left");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// F15 : va-et-retour des contextes de prompt (création, favoris,
-    /// ordre, mise à jour, suppression).
+    /// F15: round-trip of the prompt contexts (creation, favorites,
+    /// ordering, update, deletion).
     #[test]
     fn roundtrip_contexts() {
         let dir = std::env::temp_dir().join("tldl-storage-contexts-test");
@@ -756,11 +754,11 @@ mod tests {
             .create_context("Décisions", "Isole les décisions et actions.")
             .expect("create b");
 
-        // Favoris d'abord, puis création (a avant b).
+        // Favorites first, then creation (a before b).
         st.set_context_favorite(a, true).expect("fav a");
         let rows = st.list_contexts().expect("list");
         assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].id, a, "le favori doit précéder");
+        assert_eq!(rows[0].id, a, "the favorite must precede");
         assert_eq!(rows[0].is_favorite, true);
         assert_eq!(rows[1].id, b);
 
@@ -769,7 +767,7 @@ mod tests {
         assert!(g.instructions.contains("contrôle"));
         assert!((1_500_000_000..=4_100_000_000).contains(&g.created));
 
-        // Mise à jour.
+        // Update.
         st.update_context(a, "Contrôle qualité v2", "Instructions réécrites.")
             .expect("update");
         let g2 = st.get_context(a).expect("get2");
@@ -777,7 +775,7 @@ mod tests {
         assert_eq!(g2.instructions, "Instructions réécrites.");
         st.update_context(9_999_999, "x", "y").expect_err("update introuvable");
 
-        // Suppression.
+        // Deletion.
         st.delete_context(b).expect("delete b");
         assert_eq!(st.list_contexts().expect("list2").len(), 1);
         st.delete_context(b).expect_err("double suppression");
@@ -785,8 +783,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// F19 : dossiers de rangement (création, rangement, sortie vers
-    /// « Sans dossier », comptes, suppression sans perte).
+    /// F19: filing folders (creation, filing, back to "No folder",
+    /// counts, deletion without loss).
     #[test]
     fn roundtrip_folders() {
         let dir = std::env::temp_dir().join("tldl-storage-folders-test");
@@ -816,7 +814,7 @@ mod tests {
         let f1 = st.create_folder("Comptes rendus").expect("create f1");
         let f2 = st.create_folder("Clients").expect("create f2");
 
-        // Rangements + comptes des dossiers.
+        // Filings + folder counts.
         st.move_record(a, Some(f1)).expect("move a -> f1");
         st.move_record(b, Some(f2)).expect("move b -> f2");
         let folders = st.list_folders().expect("folders");
@@ -826,27 +824,27 @@ mod tests {
         assert_eq!(folders[1].id, f2);
         assert_eq!(folders[1].count, 1);
 
-        // Contenus : « Sans dossier » vide, un par dossier.
+        // Contents: "No folder" empty, one per folder.
         assert!(st.list_in_folder(None, 50).expect("sans").is_empty());
         let in_f1 = st.list_in_folder(Some(f1), 50).expect("f1");
         assert_eq!(in_f1.len(), 1);
         assert_eq!(in_f1[0].id, a);
         assert_eq!(in_f1[0].folder_id, Some(f1));
 
-        // Sortie vers « Sans dossier » (un seul dossier par enregistrement).
+        // Back to "No folder" (one folder per record).
         st.move_record(a, None).expect("move a -> sans");
         let unfiled = st.list_in_folder(None, 50).expect("sans 2");
         assert_eq!(unfiled.len(), 1);
         assert_eq!(unfiled[0].id, a);
         assert!(unfiled[0].folder_id.is_none());
 
-        // Cas d'erreur : dossier inconnu, enregistrement inconnu.
+        // Error cases: unknown folder, unknown record.
         st.move_record(b, Some(9_999_999)).expect_err("dossier introuvable");
         st.move_record(9_999_999, None).expect_err("enregistrement introuvable");
 
-        // Rangement de groupe : tous les enregistrements d'un même fichier
-        // (même transcription) d'un seul coup — même si le groupe est
-        // parti (c1 rangé dans f2, c2 « Sans dossier »).
+        // Group filing: all the records of a same file (same
+        // transcription) in one shot — even if the group was
+        // split (c1 filed in f2, c2 "No folder").
         let c1 = mk("c.wav", "Contexte par défaut", "troisième texte").expect("save c1");
         let c2 = mk("c.wav", "Contrôle qualité", "quatrième texte").expect("save c2");
         st.move_record(c1, Some(f2)).expect("move c1 -> f2");
@@ -858,26 +856,26 @@ mod tests {
         assert_eq!(st.get(c2).expect("c2").folder_id, Some(f1));
         let fg = st.list_folders().expect("folders g");
         assert_eq!(fg.iter().find(|f| f.id == f1).expect("f1").count, 2);
-        // Cas d'erreur : fichier inconnu, dossier inconnu.
+        // Error cases: unknown file, unknown folder.
         st.move_file_records("inexistant.wav", Some(f1))
             .expect_err("fichier introuvable");
         st.move_file_records("c.wav", Some(9_999_999))
             .expect_err("dossier introuvable");
-        // Retour « Sans dossier » : le groupe entier, atomique.
+        // Back "No folder": the whole group, atomic.
         st.move_file_records("c.wav", None).expect("move groupe -> sans");
         assert!(st.get(c1).expect("c1").folder_id.is_none());
         assert!(st.get(c2).expect("c2").folder_id.is_none());
 
-        // Suppression : les enregistrements du dossier repassent « Sans
-        // dossier » (jamais supprimés) ; double suppression = erreur.
-        // (F14 : voir `roundtrip_section` pour le va-et-retour de la section.)
+        // Deletion: the records of the folder go back to "No
+        // folder" (never deleted); double deletion = error.
+        // (F14: see `roundtrip_section` for the section round-trip.)
         st.delete_folder(f1).expect("delete f1");
         assert_eq!(st.list_folders().expect("folders 2").len(), 1);
-        // a, c1, c2 sont « Sans dossier » ; b est toujours rangé dans f2.
+        // a, c1, c2 are "No folder"; b is still filed in f2.
         assert_eq!(st.list_in_folder(None, 50).expect("sans 3").len(), 3);
         assert_eq!(st.get(b).expect("b").folder_id, Some(f2));
         st.delete_folder(f1).expect_err("double suppression");
-        // Dernier dossier : b repasse « Sans dossier » (jamais supprimé).
+        // Last folder: b goes back to "No folder" (never deleted).
         st.delete_folder(f2).expect("delete f2");
         assert!(st.list_folders().expect("folders 3").is_empty());
         assert_eq!(st.list_in_folder(None, 50).expect("sans 4").len(), 4);
@@ -887,15 +885,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// F14 : la section traitée (bornes absolues du fichier source) est
-    /// consignée et relue — `0`/`duration` = fichier complet.
+    /// F14: the processed section (absolute bounds of the source file)
+    /// is recorded and re-read — `0`/`duration` = whole file.
     #[test]
     fn roundtrip_section() {
         let dir = std::env::temp_dir().join("tldl-storage-section-test");
         let _ = std::fs::remove_dir_all(&dir);
         let st = Storage::open(&dir).expect("ouverture");
 
-        // Fichier complet (0 / durée) et section [30, 60] d'un fichier de 100 s.
+        // Whole file (0 / duration) and section [30, 60] of a 100 s file.
         let full = st
             .save(
                 "full.wav",
@@ -929,7 +927,7 @@ mod tests {
             )
             .expect("save part");
 
-        // Relecture : les bornes reviennent telles quelles.
+        // Re-read: the bounds come back as-is.
         let g = st.get(full).expect("get full");
         assert_eq!(g.section_start, 0.0);
         assert_eq!(g.section_end, 100.0);
@@ -937,7 +935,7 @@ mod tests {
         assert_eq!(p.section_start, 30.0);
         assert_eq!(p.section_end, 60.0);
 
-        // La liste porte aussi la section.
+        // The list also carries the section.
         let rows = st.list(50).expect("list");
         assert_eq!(rows.len(), 2);
         let by_id = |id| rows.iter().find(|r| r.id == id).unwrap();

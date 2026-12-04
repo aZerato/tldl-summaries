@@ -1,65 +1,65 @@
-# Modèles IA & profils matériels
+# AI models & hardware profiles
 
-Principe (C3) : **petit mais bon, quantifié, GPU optionnel**.
-Règle de base du MVP : **ASR `small` + LLM 7B–8B Q4_K_M**.
-Les deux moteurs ne se chevauchent pas dans le pipeline
-(ASR d'abord, puis LLM) → la RAM se dimensionne au **maximum**,
-pas à la somme.
+Principle (C3): **small but good, quantized, GPU optional**.
+MVP baseline: **ASR `small` + LLM 7B–8B Q4_K_M**.
+The two engines never overlap in the pipeline
+(ASR first, then LLM) → RAM is sized to the **maximum**,
+not to the sum.
 
-## 1. ASR — whisper.cpp (fichiers GGUF, f16)
+## 1. ASR — whisper.cpp (GGUF files, f16)
 
-| Modèle | Fichier | RAM (est.) | Vitesse CPU récent* | Usage |
+| Model | File | RAM (est.) | Speed on recent CPU* | Use |
 |---|---|---|---|---|
-| tiny | ~75 Mo | ~0,5 Go | ~5× temps réel | test / ultra-léger |
-| base | ~150 Mo | ~1 Go | ~3–4× temps réel | low-end, FR correct |
-| **small** ⭐ | ~480 Mo | ~1,5 Go | ~1,5–2× temps réel | **défaut recommandé** |
-| medium | ~1,55 Go | ~3 Go | **2,5× temps réel** (mesuré — F12) | FR plus fin, CPU fort |
-| large-v3-turbo | ~1,6 Go | ~3,5 Go | GPU conseillé | top qualité / rapidité |
+| tiny | ~75 MB | ~0.5 GB | ~5× realtime | test / ultra-light |
+| base | ~150 MB | ~1 GB | ~3–4× realtime | low-end, FR correct |
+| **small** ⭐ | ~480 MB | ~1.5 GB | ~1.5–2× realtime | **recommended default** |
+| medium | ~1.55 GB | ~3 GB | **2.5× realtime** (measured — F12) | finer FR, strong CPU |
+| large-v3-turbo | ~1.6 GB | ~3.5 GB | GPU recommended | top quality / speed |
 
-\* Estimatif, sauf **medium** (mesuré — F12). Quantisations Q5_K_M / Q8_0 possibles
-(−10 à −20 % de RAM, perte négligeable).
-Langue : détection auto avec biais FR ; option « forcer FR ».
+\* Estimated, except **medium** (measured — F12). Q5_K_M / Q8_0 quantizations possible
+(−10 to −20 % RAM, negligible loss).
+Language: auto-detection with FR bias; "force FR" option.
 
-## 2. LLM résumé — llama.cpp (GGUF, Q4_K_M par défaut)
+## 2. LLM summary — llama.cpp (GGUF, Q4_K_M by default)
 
-| Famille | Fichier | RAM/VRAM (est.) | Remarque |
+| Family | File | RAM/VRAM (est.) | Remark |
 |---|---|---|---|
-| Qwen2.5 1.5B | ~1 Go | ~2 Go | ultra-léger / tests (résumés simples) |
-| Qwen2.5 3B | ~2,1 Go | ~3,5 Go | profil **Léger**, bon FR |
-| Gemma 3 4B | ~2,7 Go | ~4 Go | excellent rapport/qualité |
-| **Qwen2.5 7B / Llama 3.1 8B** ⭐ | ~4,7 Go | ~6–7 Go | **défaut Équilibré** |
-| Gemma 3 12B | ~7,5 Go | ~9–10 Go | profil **Puissant** |
+| Qwen2.5 1.5B | ~1 GB | ~2 GB | ultra-light / tests (simple summaries) |
+| Qwen2.5 3B | ~2.1 GB | ~3.5 GB | `Léger` profile, good FR |
+| Gemma 3 4B | ~2.7 GB | ~4 GB | excellent value/quality |
+| **Qwen2.5 7B / Llama 3.1 8B** ⭐ | ~4.7 GB | ~6–7 GB | **`Équilibré` default** |
+| Gemma 3 12B | ~7.5 GB | ~9–10 GB | `Puissant` profile |
 
-- Température : **0,3** (résumé = déterministe) — réglable (F6)
-- Contexte : **8 k tokens** (10 min d'audio ≈ 1,5–2 k mots → largement couvert)
-- Si la transcription dépasse le contexte : résumé par morceaux puis
-  fusion (mécanique à préciser)
-- Modèles gérés **directement par l'app** (catalogue GGUF, F6/F11) :
-  pas de démon externe (ADR-003)
+- Temperature: **0.3** (summary = deterministic) — adjustable (F6)
+- Context: **8 k tokens** (10 min of audio ≈ 1.5–2 k words → amply covered)
+- If the transcription exceeds the context: summary in chunks then
+  merge (mechanics to be defined)
+- Models handled **directly by the app** (GGUF catalog, F6/F11):
+  no external daemon (ADR-003)
 
-## 3. Profils (préréglages de la page « Configuration » — F6)
+## 3. Profiles (presets of the "Configuration" page — F6)
 
-| Profil | Machine cible | ASR | LLM | Device | RAM min |
+| Profile | Target machine | ASR | LLM | Device | Min RAM |
 |---|---|---|---|---|---|
-| **Léger** | 8 Go, CPU seul | base | Qwen2.5 3B Q4 | CPU | 8 Go |
-| **Équilibré** ⭐ | 16 Go, GPU 6–8 Go ou CPU récent | small | 7B–8B Q4_K_M | auto (GPU si dispo) | 16 Go |
-| **Puissant** | GPU 12–16 Go, 32 Go | medium / large-v3-turbo | 12B Q4_K_M | GPU | 32 Go |
+| **`Léger`** | 8 GB, CPU only | base | Qwen2.5 3B Q4 | CPU | 8 GB |
+| **`Équilibré`** ⭐ | 16 GB, GPU 6–8 GB or recent CPU | small | 7B–8B Q4_K_M | auto (GPU if available) | 16 GB |
+| **`Puissant`** | GPU 12–16 GB, 32 GB | medium / large-v3-turbo | 12B Q4_K_M | GPU | 32 GB |
 
-## 4. Règles de gestion
+## 4. Management rules
 
-- Téléchargement **opt-in** (F11) ; hors ligne = dépôt manuel dans `models/`
-- **Suppression** d'un modèle local (F11) : bouton « Supprimer » sur un
-  modèle présent — le fichier est retiré de `models/`, le modèle redevient
-  « à télécharger »
-- Estimation affichée **avant** chaque téléchargement (F6)
-- Un seul LLM chargé à la fois (chargement/déchargement géré par l'app — F6)
-- Benchmarks (F12) : les valeurs mesurées remplacent les estimations ici
+- Download **opt-in** (F11); offline = manual drop-in to `models/`
+- **Deletion** of a local model (F11): `Supprimer` ("Delete") button on an
+  installed model — the file is removed from `models/`, the model
+  becomes "to be downloaded" again
+- Estimate displayed **before** each download (F6)
+- Only one LLM loaded at a time (load/unload managed by the app — F6)
+- Benchmarks (F12): measured values replace the estimates here
 
-## 5. Sources de téléchargement (F11)
+## 5. Download sources (F11)
 
-Hugging Face, une URL par modèle (catalogue : `src-tauri/src/models.rs`) :
+Hugging Face, one URL per model (catalog: `src-tauri/src/models.rs`):
 
-| Modèle (id) | Repo Hugging Face | Fichier |
+| Model (id) | Hugging Face repo | File |
 |---|---|---|
 | tiny / base / small / medium / large-v3-turbo (ASR) | `ggerganov/whisper.cpp` | `ggml-{id}.bin` (f16) |
 | qwen25-1.5b-q4 | `bartowski/Qwen2.5-1.5B-Instruct-GGUF` | `Qwen2.5-1.5B-Instruct-Q4_K_M.gguf` |
@@ -69,180 +69,182 @@ Hugging Face, une URL par modèle (catalogue : `src-tauri/src/models.rs`) :
 | llama31-8b-q4 ⭐ | `bartowski/Meta-Llama-3.1-8B-Instruct-GGUF` | `Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf` |
 | gemma3-12b-q4 | `ggml-org/gemma-3-12b-it-GGUF` | `gemma-3-12b-it-Q4_K_M.gguf` |
 
-Règles du catalogue :
+Catalog rules:
 
-- **Noms de fichiers en MAJUSCULES** pour la quant (`-Q4_K_M.gguf`) — le
-  dépôt officiel `Qwen/Qwen2.5-7B-Instruct-GGUF` est **shardé**
-  (`…-00001-of-00002.gguf`) → on ne le référence pas ; `bartowski` /
-  `ggml-org` fournissent le fichier unique.
-- Les repos `ggml-org/Qwen2.5-*-GGUF` et
-  `ggml-org/Meta-Llama-3.1-8B-Instruct-GGUF` **n'existent pas** (HF
-  renvoie 401 pour un repo absent) → Qwen/Llama servis par
-  `bartowski/*` ; seules les Gemma sont chez `ggml-org`.
-- Le repo est résolu insensible à la casse (redirect HF) ; le **fichier** est
-  sensible à la casse — d'où ce tableau comme source de vérité. Chaque URL est
-  vérifiée via l'API HF (`/api/models/{repo}/tree/main`) avant mise en
-  catalogue.
-- Écriture : `.part` + **renommage atomique** dans `models/` — jamais un
-  modèle à moitié ; annulable à tout moment, taille connue avant (déjà
-  documenté §4).
-- Moteur validé E2E (`tldl-e2e download <id> <url>` — HTTP local + HTTPS réel)
-  et **téléchargement HF réel confirmé dans l'app** (Gemma 3 4B, 2 489 757 856
-  o, taille conforme au repo).
-- **Hors catalogue (F18)** : le « Mode avancé » (page Configuration)
-  accepte une **URL quelconque** (type ASR / LLM / intervenant) — le
-  fichier passe par le **même moteur** (`.part` + renommage atomique,
-  annulation) puis le modèle est **enregistré** (`Config.custom_models`)
-  : il apparaît au sélecteur et est sélectionnable comme les autres.
-  Normalisation Hugging Face : `/blob/…` (page HTML) → `/resolve/…`
-  (fichier brut) ; un téléchargement < 10 Mo est refusé et retiré
-  (page web, pas un modèle).
+- **Quantization in UPPERCASE in file names** (`-Q4_K_M.gguf`) — the
+  official `Qwen/Qwen2.5-7B-Instruct-GGUF` repo is **sharded**
+  (`…-00001-of-00002.gguf`) → not referenced; `bartowski` /
+  `ggml-org` provide the single file.
+- The `ggml-org/Qwen2.5-*-GGUF` and
+  `ggml-org/Meta-Llama-3.1-8B-Instruct-GGUF` repos **do not exist** (HF
+  returns 401 for a nonexistent repo) → Qwen/Llama served by
+  `bartowski/*`; only the Gemmas are on `ggml-org`.
+- Repo is resolved case-insensitively (HF redirect); the **file** is
+  case-sensitive — hence this table as the source of truth. Each URL is
+  verified via the HF API (`/api/models/{repo}/tree/main`) before being
+  put in the catalog.
+- Write: `.part` + **atomic rename** into `models/` — never a
+  half-model; cancellable at any time, size known in advance (already
+  documented §4).
+- Engine validated E2E (`tldl-e2e download <id> <url>` — local HTTP + real HTTPS)
+  and **real HF download confirmed in the app** (Gemma 3 4B, 2 489 757 856
+  bytes, size matching the repo).
+- **Out of catalog (F18)**: the `Mode avancé` (Configuration page)
+  accepts a **URL of any kind** (ASR / LLM / speaker type) — the
+  file goes through the **same engine** (`.part` + atomic rename,
+  cancellation), then the model is **registered** (`Config.custom_models`)
+  : it shows up in the picker and is selectable like the others.
+  Hugging Face normalization: `/blob/…` (HTML page) → `/resolve/…`
+  (raw file); a download < 10 MB is refused and removed
+  (web page, not a model).
 
-## 6. Mesures — bench F12 (21/11/2026)
+## 6. Measurements — F12 bench (21/11/2026)
 
-Audio : JFK (EN) bouclé 5 / 10 / 30 min (~120 mots/min). Modèles :
-**whisper-medium** (ASR) + **qwen25-7b-q4** (LLM) — les défauts
-« Équilibré ». Deux devices mesurés : **CPU** (Intel Core i5-14600KF,
-20 threads) et **GPU** (NVIDIA GeForce RTX 4070 Ti SUPER, 16 Go, compute
-8.9 — build CUDA `TLDL_GPU=cuda`). Run propre (Qwen arrêté — pas de
-contention), relancé par script : CPU puis GPU, un rapport par device.
+Audio: JFK (EN) looped 5 / 10 / 30 min (~120 words/min). Models:
+**whisper-medium** (ASR) + **qwen25-7b-q4** (LLM) — the `Équilibré`
+defaults. Two devices measured: **CPU** (Intel Core i5-14600KF,
+20 threads) and **GPU** (NVIDIA GeForce RTX 4070 Ti SUPER, 16 GB, compute
+8.9 — CUDA build `TLDL_GPU=cuda`). Clean run (Qwen stopped — no
+contention), re-run by script: CPU then GPU, one report per device.
 
-**Vue par device (ASR + LLM, total) :**
+**Per-device view (ASR + LLM, total):**
 
-| Durée | CPU — ASR | CPU — total | GPU — ASR | GPU — total | gain total |
+| Duration | CPU — ASR | CPU — total | GPU — ASR | GPU — total | Total gain |
 |---|---|---|---|---|---|
-| 5 min | 122,1 s | 135,8 s | 5,4 s | 9,1 s | 14,9× |
-| 10 min | 232,7 s | 246,5 s | 9,2 s | 12,7 s | 19,4× |
-| 30 min | 695,0 s | 719,2 s | 25,3 s | 29,8 s | 24,1× |
+| 5 min | 122.1 s | 135.8 s | 5.4 s | 9.1 s | 14.9× |
+| 10 min | 232.7 s | 246.5 s | 9.2 s | 12.7 s | 19.4× |
+| 30 min | 695.0 s | 719.2 s | 25.3 s | 29.8 s | 24.1× |
 
-**CPU** (i5-14600KF) :
+**CPU** (i5-14600KF):
 
-| Durée | ASR medium | RTF | LLM 7B Q4 | charg.+prompt | gén. | t/s |
+| Duration | ASR medium | RTF | LLM 7B Q4 | load+prompt | gen. | t/s |
 |---|---|---|---|---|---|---|
-| 5 min | 122,1 s | 0,41 | 13,6 s | 10,4 s | 3,3 s | 30,0 |
-| 10 min | 232,7 s | 0,39 | 13,8 s | 10,5 s | 3,3 s | 28,4 |
-| 30 min | 695,0 s | 0,39 | 24,2 s | 18,5 s | 5,7 s | 23,4 |
+| 5 min | 122.1 s | 0.41 | 13.6 s | 10.4 s | 3.3 s | 30.0 |
+| 10 min | 232.7 s | 0.39 | 13.8 s | 10.5 s | 3.3 s | 28.4 |
+| 30 min | 695.0 s | 0.39 | 24.2 s | 18.5 s | 5.7 s | 23.4 |
 
-**GPU** (RTX 4070 Ti SUPER) :
+**GPU** (RTX 4070 Ti SUPER):
 
-| Durée | ASR medium | RTF | LLM 7B Q4 | charg.+prompt | gén. | t/s |
+| Duration | ASR medium | RTF | LLM 7B Q4 | load+prompt | gen. | t/s |
 |---|---|---|---|---|---|---|
-| 5 min | 5,4 s | 0,02 | 3,7 s | 1,7 s | 2,1 s | 53,1 |
-| 10 min | 9,2 s | 0,02 | 3,5 s | 1,4 s | 2,1 s | 40,7 |
-| 30 min | 25,3 s | 0,01 | 4,5 s | 2,0 s | 2,5 s | 52,7 |
+| 5 min | 5.4 s | 0.02 | 3.7 s | 1.7 s | 2.1 s | 53.1 |
+| 10 min | 9.2 s | 0.02 | 3.5 s | 1.4 s | 2.1 s | 40.7 |
+| 30 min | 25.3 s | 0.01 | 4.5 s | 2.0 s | 2.5 s | 52.7 |
 
-- **ASR medium** : CPU ≈ **2,5× temps réel** (RTF 0,39) — corrige
-  l'estimation « ~1× » du §1 ; **GPU ≈ 55–70× temps réel** (RTF
-  0,01–0,02).
-- **LLM 7B Q4** : le « chargement+prompt » suit la taille de la
-  transcription (10,4 → 10,5 → 18,5 s sur CPU ; ~1,5–2 s sur GPU —
-  chargement VRAM quasi nul) ; la génération tient **~23–30 t/s sur
-  CPU** (léger repli quand le prompt grossit — KV cache) et
-  **~41–53 t/s sur GPU** (flash attention).
-- **Critère F4 (< 60 s / 10 min)** : **atteint sur GPU** — 10 min
-  traitée en **12,7 s** (ASR 9,2 s + LLM 3,5 s, 4,7× de marge) ;
-  **non atteint sur CPU** (246,5 s, ≈ 2,4× temps réel). La cible est
-  une cible GPU — la 4070 Ti la tient.
-- **Non mesuré** : tiny / base / small / large-v3-turbo (ASR) et les
-  autres LLM — modèles absents (pas de téléchargement surprise — F11
+- **ASR medium**: CPU ≈ **2.5× realtime** (RTF 0.39) — corrects the
+  "~1×" estimate from §1; **GPU ≈ 55–70× realtime** (RTF
+  0.01–0.02).
+- **LLM 7B Q4**: the "load+prompt" follows the size of the
+  transcription (10.4 → 10.5 → 18.5 s on CPU; ~1.5–2 s on GPU —
+  VRAM load near zero); the generation holds at **~23–30 t/s on
+  CPU** (slight pullback when the prompt grows — KV cache) and
+  **~41–53 t/s on GPU** (flash attention).
+- **F4 criterion (< 60 s / 10 min)**: **reached on GPU** — 10 min
+  processed in **12.7 s** (ASR 9.2 s + LLM 3.5 s, 4.7× headroom);
+  **not reached on CPU** (246.5 s, ≈ 2.4× realtime). The target is
+  a GPU target — the 4070 Ti meets it.
+- **Not measured**: tiny / base / small / large-v3-turbo (ASR) and the
+  other LLMs — models absent (no surprise downloads — F11
   opt-in).
 
-## 7. Intervenants — diarisation (F9) ✅ modèle arrêté
+## 7. Speakers — diarization (F9) ✅ model decided
 
-Format **ONNX** (pas de GGUF) : exécuté par ONNX Runtime **chargé au
-runtime** (feature `load-dynamic` de `ort` — dlopen du prébuild embarqué
-`assets/onnxruntime/<cible>/`, pattern FFmpeg de `media.rs`), ADR-008.
-**F11 opt-in** — téléchargement ou dépôt manuel dans `models/`
-(même règle `.part` + renommage atomique que §5). Le modèle est le seul
-« kind » `diar` du catalogue (`diar-<id>.onnx`).
+Format **ONNX** (no GGUF): run by ONNX Runtime **loaded at
+runtime** (feature `load-dynamic` of `ort` — dlopen of the bundled prebuild
+`assets/onnxruntime/<target>/`, FFmpeg pattern of `media.rs`), ADR-008.
+**F11 opt-in** — download or manual drop-in to `models/`
+(same `.part` + atomic rename rule as §5). The model is the only
+`diar` "kind" in the catalog (`diar-<id>.onnx`).
 
-| Modèle | Remarque |
+| Model | Remark |
 |---|---|
-| **Wespeaker ECAPA-TDNN 512** ✅ | export ONNX `voxceleb_ECAPA512.onnx` (embedding 192-d) — le format lu par le pipeline |
-| CAM++ (Wespeaker) | `voxceleb_CAM++.onnx` — **écarté au bench F12** (ci-dessous) |
-| 3D-Speaker ECAPA-TDNN | `ecapa-3dspeaker.onnx` (export ONNX **axes dynamiques**, contrat `feats`/`embs` identique — drop-in) — **écarté au bench F12** (ci-dessous) |
-| ~~pyannote~~ | exclue (runtime Python — ADR-008) |
+| **Wespeaker ECAPA-TDNN 512** ✅ | ONNX export `voxceleb_ECAPA512.onnx` (192-d embedding) — the format read by the pipeline |
+| CAM++ (Wespeaker) | `voxceleb_CAM++.onnx` — **rejected at the F12 bench** (below) |
+| 3D-Speaker ECAPA-TDNN | `ecapa-3dspeaker.onnx` (ONNX export **dynamic axes**, `feats`/`embs` contract identical — drop-in) — **rejected at the F12 bench** (below) |
+| ~~pyannote~~ | excluded (Python runtime — ADR-008) |
 
-- **Choix arrêté (bench F12 fait) — ECAPA-TDNN 512, CAM++ et
-  3D-Speaker écartés** :
-  le bench a comparé les **trois** par segment de transcription (pas
-  de fenêtre arbitraire) sur boulangerie (2 voix FR), JFK (1 voix EN)
-  et synthétiques (2/3 voix). Contrôle : cosinus Python↔Rust = 1,00000
-  (mêmes embeddings dans les deux langages) **et** torch↔ORT = 1,00000
-  sur l'export 3D-Speaker. Résultats :
+- **Decided choice (F12 bench done) — ECAPA-TDNN 512, CAM++ and
+  3D-Speaker rejected**:
+  the bench compared the **three** per transcription segment (no
+  arbitrary windowing) on the bakery dialogue (2 FR voices), JFK (1 EN voice)
+  and synthetic (2/3 voices). Control: Python↔Rust cos = 1.00000
+  (same embeddings in both languages) **and** torch↔ORT = 1.00000
+  on the 3D-Speaker export. Results:
 
-  | Régime | ECAPA | CAM++ | 3D-Speaker |
+  | Regime | ECAPA | CAM++ | 3D-Speaker |
   |---|---|---|---|
-  | boulangerie (2 voix FR) | auto_k=2, 1/13, intra méd. 0,56/0,51, inter méd. 0,550 | auto_k=2, 1/13, intra 0,63/0,55, inter méd. 0,567 | auto_k=2, 10/4, intraA 0,495 / intraB 0,397, inter méd. 0,466 |
-  | JFK 1-voix (fenêtres 1,6 s) | cos méd. 0,645 | cos méd. **0,198** | cos 0,700 |
-  | synthétique 2 voix | intra 0,82/0,99, inter **0,449** (séparées) | intra **0,19/0,11**, inter 0,619 (dégénéré) | intra 0,99/0,99, inter 0,762 (séparées, auto_k=2) |
+  | bakery (2 FR voices) | auto_k=2, 1/13, intra med. 0.56/0.51, inter med. 0.550 | auto_k=2, 1/13, intra 0.63/0.55, inter med. 0.567 | auto_k=2, 10/4, intraA 0.495 / intraB 0.397, inter med. 0.466 |
+  | JFK 1-voice (1.6-s windows) | cos med. 0.645 | cos med. **0.198** | cos 0.700 |
+  | synthetic 2 voices | intra 0.82/0.99, inter **0.449** (separated) | intra **0.19/0.11**, inter 0.619 (degenerate) | intra 0.99/0.99, inter 0.762 (separated, auto_k=2) |
 
-  - **CAM++ écarté** : ses embeddings de **voix réelle** sont presque
-    orthogonaux entre eux (JFK cos 0,198 ; synth. intra 0,19/0,11) —
-    le modèle ne produit pas de similarité stable pour la même
-    voix : aucun clustering ne peut en tirer de structure. Sur
-    boulangerie il est *pire* qu'ECAPA (inter 0,567 vs 0,550 — le
-    nuage y est même plus confus).
-  - **3D-Speaker écarté** : entraîné sur des conversations (données
-    3D-Speaker), il est *fonctionnel* (JFK cos 0,700, synth. intra
-    0,99/0,99 séparées) mais il **ne sépare pas non plus** les deux
-    voix boulangerie (intraA 0,495 / intraB 0,397 ≈ inter 0,466 —
-    nuage inter-correlé, pas de structure, partition 10/4 mélangée)
-    : aucun gain face à ECAPA. L'ancienne exclusion (Axera NPU /
-    runtime Python) ne s'applique plus — le script d'export officiel
-    produit un ONNX **axes dynamiques** (`feats` [B,T,80] → `embs`
-    [B,192], drop-in, zéro code Rust) — c'est le **bench** qui
-    l'écarte, pas l'ADR-008.
-  - **ECAPA conservé** — mais **limite du modèle, pas du clustering** :
-    les 14 embeddings boulangerie forment un **nuage inter-correlé**
-    (intra 0,56/0,51 ≈ inter 0,550) : les deux voix du dialogue ne
-    sont pas séparées par ce modèle (aucune partition ne le peut).
-    **Trois modèles** (ECAPA, CAM++, 3D-Speaker) échouent sur le même
-    échantillon → c'est la limite **modèle/données** (entraînement
-    VoxCeleb / conversations) face à une conversation FR continue,
-    pas un bug — le 1ʳ segment (intro) est seul identifié comme à
-    part. C'est le meilleur comportement disponible dans le périmètre
-    ADR-008 (ONNX CPU, pas de pyannote).
-- **Parité ASR CPU/GPU — diagnostic « 6 intervenants » de l'app** :
-  l'ASR **GPU** (config app `useGpu: true`) décale les bornes de
-  segments de ~0,3 s par rapport au CPU (boulangerie : 0/4/6/8/16/18/
-  21/24/… contre 0/4,3/6,3/8,3/16,3/…) — les embeddings par segment en
-  changent, et le **creux de la courbe de fusion glisse de k=2 (CPU) à
-  k=6 (GPU)** : auto → **6** clusters (tailles [1,5,1,5,1,1] ; courbe
-  0,80…0,18, plus grand saut g=0,14→k=6 contre g=0,10→k=2) là où le
-  CPU donne 2 (1/13). Reproduction **bit à bit** : `tldl-e2e` avec
-  `TLDL_E2E_GPU=1 TLDL_E2E_LANG=fr` (bornes de segments identiques à
-  l'app — run #33 de l'historique, partition [1,5,1,5,1,1]). Le « 6 »
-  est la sortie auto de l'app sous GPU — pas un bug d'UI (les badges
-  suivent les étiquettes du pipeline) ni un binaire obsolète.
-  **N forcé = exactement N** dans les deux cas : N=2 → 2 clusters
-  (partition CPU [1,13], GPU [2,12] — dialogue non alterné, cf.
-  ci-dessus : les deux voix ne se séparent pas sur aucun device).
-- **Détection du nombre d'intervenants (F12 — règle arrêtée)** :
-  `diar::auto_k` — le **creux** de la courbe de fusion (plus grand
-  saut ≥ `MIN_GAP` = **0,05**) **et** la **condition d'effondrement** :
-  la coupe n'est acceptée que si la **dernière** fusion est ≤
-  `COLLAPSE_RATIO` = **0,55** × la **première** (la courbe *effondre*
-  quand il y a plusieurs voix — ratio ≤ 0,50 : boulangerie 0,254,
-  synth. 2/3 voix 0,50 — et dérive doucement en 1 voix — ratio ≥ 0,57 :
-  JFK 1,6 s×6 0,574, 2,4 s×4 0,610, 3,2 s×3 0,829, 4,8 s×2 1,0).
-  **8/8 régimes du bench classés** (marge au seuil 0,024–0,296).
-  Sans effondrement ou sans saut ≥ `MIN_GAP` → voix unique. Le saut
-  **seul** surestimait les fichiers 1-voix (JFK 2,4 s×4 → 3, 1,6 s×6 →
-  5, 3,2 s×3 → 2) — la dérive d'une voix produit des sauts intra qui
-  chevauchent les sauts inter-voix : aucun seuil de saut ne
-  discrimine, seul le rapport final/initial le fait.
-  **`Count { n }` = exactement N** (`kmeans(n)`) — le choix explicite
-  de l'utilisateur fait foi (il connaît son fichier), plus de
+  - **CAM++ rejected**: its **real-voice** embeddings are almost
+    orthogonal to each other (JFK cos 0.198; synth. intra 0.19/0.11) —
+    the model does not produce stable similarity for the same
+    voice: no clustering can extract structure from it. On
+    the bakery dialogue it is *worse* than ECAPA (inter 0.567 vs 0.550 — the
+    cloud is even more confused there).
+  - **3D-Speaker rejected**: trained on conversations (3D-Speaker data),
+    it is *functional* (JFK cos 0.700, synth. intra
+    0.99/0.99 separated) but it **does not separate either** the two
+    voices of the bakery dialogue (intraA 0.495 / intraB 0.397 ≈ inter 0.466 —
+    inter-correlated cloud, no structure, 10/4 partition mixed)
+    : no gain over ECAPA. The old exclusion (Axera NPU /
+    Python runtime) no longer applies — the official export
+    script produces an ONNX with **dynamic axes**
+    (`feats` [B,T,80] → `embs`
+    [B,192], drop-in, zero Rust code) — it is the **bench** that
+    rejects it, not ADR-008.
+  - **ECAPA kept** — but a **model limit, not clustering**:
+    the 14 embeddings of the bakery dialogue form an **inter-correlated
+    cloud**
+    (intra 0.56/0.51 ≈ inter 0.550): the two voices of the dialogue
+    are not separated by this model (no partition can).
+    **Three models** (ECAPA, CAM++, 3D-Speaker) fail on the same
+    sample → this is a **model/data** limit (VoxCeleb / conversation training)
+    vs. a continuous FR conversation,
+    not a bug — the 1st segment (intro) is the only one identified as
+    apart. This is the best behavior available within the scope of
+    ADR-008 (ONNX CPU, no pyannote).
+- **ASR CPU/GPU parity — app's "6 speakers" diagnostic**:
+  the **GPU** ASR (app config `useGpu: true`) shifts the
+  segment bounds by ~0.3 s relative to CPU (bakery dialogue: 0/4/6/8/16/18/
+  21/24/… vs. 0/4.3/6.3/8.3/16.3/…) — the per-segment
+  embeddings change, and the **dip of the merge curve moves from
+  k=2 (CPU) to k=6 (GPU)**: auto → **6** clusters (sizes [1,5,1,5,1,1]; curve
+  0.80…0.18, biggest jump g=0.14→k=6 vs. g=0.10→k=2) where
+  CPU gives 2 (1/13). Reproduction **bit-exact**: `tldl-e2e` with
+  `TLDL_E2E_GPU=1 TLDL_E2E_LANG=fr` (segment bounds identical to
+  the app's — run #33 of the history, partition [1,5,1,5,1,1]). The "6"
+  is the app's auto output under GPU — not a UI bug (badges
+  follow the pipeline's labels) nor a stale binary.
+  **Forced N = exactly N** in both cases: N=2 → 2 clusters
+  (partition CPU [1,13], GPU [2,12] — dialogue non-alternated, cf.
+  above: the two voices do not separate on any device).
+- **Speaker count detection (F12 — rule decided)**:
+  `diar::auto_k` — the **dip** of the merge curve (biggest
+  jump ≥ `MIN_GAP` = **0.05**) **and** the **collapse condition**:
+  the cut is only accepted if the **last** merge is ≤
+  `COLLAPSE_RATIO` = **0.55** × the **first** (the curve *collapses*
+  when there are multiple voices — ratio ≤ 0.50: bakery dialogue 0.254,
+  synth. 2/3 voices 0.50 — and drifts gently on 1 voice — ratio ≥ 0.57:
+  JFK 1.6 s×6 0.574, 2.4 s×4 0.610, 3.2 s×3 0.829, 4.8 s×2 1.0).
+  **8/8 regimes of the bench classified** (margin to the threshold 0.024–0.296).
+  Without a collapse or without a jump ≥ `MIN_GAP` → single voice. The jump
+  **alone** overestimated the 1-voice files (JFK 2.4 s×4 → 3, 1.6 s×6 →
+  5, 3.2 s×3 → 2) — the drift of a single voice produces intra jumps
+  that overlap the inter-voice jumps: no jump threshold can
+  discriminate, only the final/initial ratio does.
+  **`Count { n }` = exactly N** (`kmeans(n)`) — the explicit choice
+  by the user is authoritative (they know their file), no more
   `min(auto_k, N)`.
-- **Taille / RAM** : 24 Mo (f32), RAM négligeable devant ASR/LLM.
-- **Coût CPU (mesuré, F12)** : **7 ms/segment** ORT seul (boulangerie,
-  14 segments de 2–10 s, i5-14600KF) — fbank en sus, ≪ temps réel
-  (cible C3 tenue) : **un embedding par segment** (les frames fbank
-  de l'utterance entière — entrée ONNX `feats` `[B,T,80]`, `T` libre :
-  le TDNN est conv + pool global, validé sur T = 150…800 frames).
-- **Source** : `Wespeaker/wespeaker-voxceleb-ecapa-tdnn512` (HF) —
-  `voxceleb_ECAPA512.onnx` (24 861 931 o), URL vérifiée via l'API HF
-  (`/api/models/{repo}/tree/main`) avant mise en catalogue (règle §5).
-  Seuls les fichiers `.onnx` sont au catalogue (pas le `.pt` PyTorch du
-  repo — ADR-008).
+- **Size / RAM**: 24 MB (f32), RAM negligible vs. ASR/LLM.
+- **CPU cost (measured, F12)**: **7 ms/segment** ORT alone (bakery dialogue,
+  14 segments of 2–10 s, i5-14600KF) — fbank on top, ≪ realtime
+  (C3 target met): **one embedding per segment** (fbank frames
+  of the whole utterance — ONNX input `feats` `[B,T,80]`, `T` free:
+  the TDNN is conv + global pooling, verified on T = 150…800 frames).
+- **Source**: `Wespeaker/wespeaker-voxceleb-ecapa-tdnn512` (HF) —
+  `voxceleb_ECAPA512.onnx` (24 861 931 bytes), URL verified via the HF API
+  (`/api/models/{repo}/tree/main`) before being put in the catalog (rule §5).
+  Only the `.onnx` files are in the catalog (not the repo's `.pt` PyTorch —
+  ADR-008).

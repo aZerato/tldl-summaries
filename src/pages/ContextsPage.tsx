@@ -7,24 +7,26 @@ import {
   setContextFavorite,
 } from "../api/tauri";
 import type { PromptContext } from "../types";
+import { useT } from "../i18n";
 
 function fmtDate(epoch: number): string {
   return new Date(epoch * 1000).toLocaleDateString();
 }
 
-/** Page dédiée : création / gestion des contextes de prompt (F15). */
+/** Dedicated page: creation / management of the prompt contexts (F15). */
 export default function ContextsPage() {
+  const t = useT();
   const [rows, setRows] = useState<PromptContext[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // Formulaire : `editId` null = création, sinon modification.
+  // Form: `editId` null = creation, else modification.
   const [editId, setEditId] = useState<number | null>(null);
   const [name, setName] = useState("");
   const [instructions, setInstructions] = useState("");
   const [saving, setSaving] = useState(false);
-  // Suppression : `toDelete` posé = la boîte de confirmation est ouverte
-  // (pas de `confirm` natif — pas fiable sous le webview Tauri 2).
+  // Deletion: `toDelete` set = the confirmation dialog is open
+  // (no native `confirm` — not reliable under the Tauri 2 webview).
   const [toDelete, setToDelete] = useState<PromptContext | null>(null);
-  // F15 : ancre du formulaire (l'édition y remonte — voir `edit`).
+  // F15: form anchor (editing scrolls up to it — see `edit`).
   const formRef = useRef<HTMLDivElement>(null);
 
   async function load() {
@@ -51,8 +53,8 @@ export default function ContextsPage() {
     setEditId(c.id);
     setName(c.name);
     setInstructions(c.instructions);
-    // F15 : l'édition se fait dans le formulaire ci-dessus — on y remonte
-    // pour que la modification soit immédiatement visible.
+    // F15: the editing is done in the form above — scroll up
+    // to it so the modification is immediately visible.
     formRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
@@ -98,14 +100,8 @@ export default function ContextsPage() {
 
   return (
     <div className="page">
-      <h2>Contextes de prompt</h2>
-      <p className="muted">
-        Chaque contexte oriente le <strong>résumé</strong> uniquement :
-        il est injecté dans le prompt LLM. La transcription (ASR) n'est
-        jamais modifiée — elle reste fidèle à l'audio. À l'import,
-        choisissez-le avant de lancer la synthèse — les favoris (★) restent
-        épinglés en tête de liste.
-      </p>
+      <h2>{t("contexts.title")}</h2>
+      <p className="muted">{t("contexts.intro")}</p>
 
       {error && (
         <div className="error" role="alert">
@@ -114,23 +110,27 @@ export default function ContextsPage() {
       )}
 
       <div className="context-form" ref={formRef}>
-        <h3>{editId === null ? "Nouveau contexte" : "Modifier le contexte"}</h3>
+        <h3>
+          {editId === null
+            ? t("contexts.formNew")
+            : t("contexts.formEdit")}
+        </h3>
         <label className="field">
-          Nom
+          {t("import.name")}
           <input
             type="text"
             value={name}
             onChange={(e) => setName(e.target.value)}
-            placeholder="ex. Rapport de contrôle qualité"
+            placeholder={t("import.namePh")}
           />
         </label>
         <label className="field">
-          Instructions
+          {t("import.instructions")}
           <textarea
             rows={5}
             value={instructions}
             onChange={(e) => setInstructions(e.target.value)}
-            placeholder="ex. Produis un rapport : constats verbatim, non-conformités, actions correctives. N'invente aucune mesure ; « rien à signaler » est accepté."
+            placeholder={t("contexts.instructionsPh")}
           />
         </label>
         <div className="row">
@@ -140,21 +140,21 @@ export default function ContextsPage() {
             onClick={submit}
           >
             {editId === null
-              ? "Créer le contexte"
-              : "Enregistrer les modifications"}
+              ? t("contexts.formCreate")
+              : t("contexts.formSave")}
           </button>
           {editId !== null && (
             <button className="btn" onClick={reset}>
-              Annuler
+              {t("common.cancel")}
             </button>
           )}
         </div>
       </div>
 
       {rows === null ? (
-        <p className="muted">Chargement…</p>
+        <p className="muted">{t("common.loading")}</p>
       ) : rows.length === 0 ? (
-        <p className="muted">Aucun contexte pour l'instant.</p>
+        <p className="muted">{t("contexts.empty")}</p>
       ) : (
         <div className="history-list">
           {rows.map((c) => (
@@ -163,7 +163,9 @@ export default function ContextsPage() {
                 <button
                   className="btn fav"
                   title={
-                    c.isFavorite ? "Retirer des favoris" : "Ajouter aux favoris"
+                    c.isFavorite
+                      ? t("contexts.favRemove")
+                      : t("contexts.favAdd")
                   }
                   onClick={() => fav(c)}
                 >
@@ -176,10 +178,10 @@ export default function ContextsPage() {
                   style={{ marginLeft: "auto", marginTop: 0 }}
                 >
                   <button className="btn" onClick={() => edit(c)}>
-                    Modifier
+                    {t("contexts.edit")}
                   </button>
                   <button className="btn danger" onClick={() => remove(c)}>
-                    Supprimer
+                    {t("common.delete")}
                   </button>
                 </div>
               </div>
@@ -191,8 +193,8 @@ export default function ContextsPage() {
 
       {toDelete && (
         <ConfirmDialog
-          title="Supprimer le contexte"
-          message={`Supprimer le contexte « ${toDelete.name} » ?`}
+          title={t("contexts.deleteTitle")}
+          message={t("contexts.deleteMsg", { name: toDelete.name })}
           onConfirm={doRemove}
           onCancel={() => setToDelete(null)}
         />

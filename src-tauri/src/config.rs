@@ -1,45 +1,45 @@
-//! Configuration de l'app (persistance JSON dans le répertoire de données).
+//! App configuration (JSON persistence in the data directory).
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 use crate::models::ModelKind;
 
-/// F17 : provider LLM distant (OpenAI-compatible) — opt-in « à ses risques ».
+/// F17: remote LLM provider (OpenAI-compatible) — opt-in "at your own risk".
 ///
-/// Quand il est actif, l'étape **résumé** pointe ce provider au lieu du
-/// binaire `tldl-llm` local (llama.cpp) : le prompt est envoyé à
-/// `{base_url}/chat/completions`. C'est le seul cas où l'app sort de la
-/// machine (le prompt + le résumé transitent sur le réseau) — d'où l'opt-in
-/// assumé (le 100 % local reste la valeur par défaut : `llm_provider = None`).
+/// When it is active, the **summary** step points at this provider instead
+/// of the local `tldl-llm` binary (llama.cpp): the prompt is sent to
+/// `{base_url}/chat/completions`. This is the only case where the app leaves
+/// the machine (prompt + summary transit over the network) — hence the
+/// explicit opt-in (100 % local remains the default: `llm_provider = None`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LlmProvider {
-    /// Base URL OpenAI-compatible — ex. `http://localhost:11434/v1` (Ollama),
-    /// `http://localhost:8080/v1` (llama-server), une API web. La requête
-    /// part sur `{base_url}/chat/completions`.
+    /// OpenAI-compatible base URL — e.g. `http://localhost:11434/v1`
+    /// (Ollama), `http://localhost:8080/v1` (llama-server), a web API. The
+    /// request goes to `{base_url}/chat/completions`.
     pub base_url: String,
-    /// Identifiant du modèle **côté provider** (ex. `llama3.1`,
-    /// `qwen2.5:7b`) — pas l'id du catalogue local.
+    /// Model id **on the provider side** (e.g. `llama3.1`, `qwen2.5:7b`) —
+    /// not the id from the local catalog.
     pub model: String,
-    /// Clé API — beaucoup de providers locaux n'en demandent pas.
+    /// API key — many local providers don't ask for one.
     #[serde(default)]
     pub api_key: String,
 }
 
-/// F18 : modèle téléchargé **hors catalogue** via une URL (mode avancé) —
-/// enregistré pour apparaître au sélecteur de modèles et être sélectionnable.
+/// F18: model downloaded **outside the catalog** via a URL (advanced mode) —
+/// registered so it shows up in the model picker and can be selected.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CustomModel {
-    /// Identifiant — devient le nom de fichier local (`llm-<id>.gguf`,
+    /// Identifier — becomes the local file name (`llm-<id>.gguf`,
     /// `whisper-<id>.bin`, `diar-<id>.onnx`).
     pub id: String,
-    /// Nature du modèle (ASR / LLM / intervenants).
+    /// Nature of the model (ASR / LLM / speakers).
     pub kind: ModelKind,
-    /// Libellé d'affichage (sélecteur de modèles).
+    /// Display label (model picker).
     pub name: String,
-    /// Poids estimé, en Mo (affichage) ; `0` = inconnu.
+    /// Estimated size, in MB (display); `0` = unknown.
     #[serde(default)]
     pub size_mb: u32,
 }
@@ -49,29 +49,29 @@ pub struct CustomModel {
 pub struct Config {
     /// "leger" | "equilibre" | "puissant"
     pub profile: String,
-    /// Identifiant du modèle ASR (catalogue : models.rs)
+    /// ASR model identifier (catalog: models.rs)
     pub asr_model: String,
-    /// Identifiant du modèle LLM (catalogue : models.rs)
+    /// LLM model identifier (catalog: models.rs)
     pub llm_model: String,
     /// "auto" | "fr" | ...
     pub language: String,
-    /// Température LLM (résumé déterministe par défaut)
+    /// LLM temperature (deterministic summary by default)
     pub temperature: f32,
-    /// Utiliser le GPU s'il en existe un (F10) ; `gpu::resolve` bascule
-    /// CPU (avec note) si la build ou la machine n'en a pas.
+    /// Use the GPU if one exists (F10); `gpu::resolve` falls back to CPU
+    /// (with a note) if the build or the machine has none.
     #[serde(default)]
     pub use_gpu: bool,
-    /// F9 : séparation des intervenants (diarisation) activée. Le nombre
-    /// d'intervenants (auto / N) n'est **pas** persisté ici : il est demandé
-    /// au moment de la transcription (argument `run_pipeline`).
+    /// F9: speaker separation (diarization) enabled. The number of speakers
+    /// (auto / N) is **not** persisted here: it is requested at transcription
+    /// time (a `run_pipeline` argument).
     #[serde(default)]
     pub diarize: bool,
-    /// F17 : provider LLM distant (OpenAI-compatible) — `None` = LLM local
-    /// (llama.cpp) par défaut. Opt-in « à ses risques » (le résumé transite
-    /// sur le réseau).
+    /// F17: remote LLM provider (OpenAI-compatible) — `None` = local LLM
+    /// (llama.cpp) by default. Opt-in "at your own risk" (the summary transits
+    /// over the network).
     #[serde(default)]
     pub llm_provider: Option<LlmProvider>,
-    /// F18 : modèles téléchargés hors catalogue via URL (mode avancé).
+    /// F18: models downloaded outside the catalog via URL (advanced mode).
     #[serde(default)]
     pub custom_models: Vec<CustomModel>,
 }

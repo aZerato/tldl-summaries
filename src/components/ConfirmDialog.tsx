@@ -1,30 +1,32 @@
 import { useEffect } from "react";
+import { useT } from "../i18n";
 
 interface Props {
-  /** Titre de la boîte (ex. « Supprimer de l'historique »). */
+  /** Dialog title (e.g. « Supprimer de l'historique »). */
   title: string;
-  /** Ce qui va être supprimé. */
+  /** What is about to be deleted. */
   message: string;
-  /** Libellé du bouton de confirmation (défaut « Supprimer »). */
+  /** Confirm button label (default « Supprimer » / « Delete »). */
   confirmLabel?: string;
-  /** Exécute la suppression (la boîte est fermée par l'appelant). */
+  /** Runs the deletion (the dialog is closed by the caller). */
   onConfirm: () => void;
-  /** Ferme sans supprimer (Annuler / Échap / clic sur le fond). */
+  /** Closes without deleting (Cancel / Escape / click on the backdrop). */
   onCancel: () => void;
 }
 
-/** Boîte de confirmation in-app (suppressions) — remplace le `confirm`
- *  natif (pas fiable sous le webview Tauri 2) par une boîte au thème de
- *  l'app. Échap et clic sur le fond ferment sans confirmer ; le focus
- *  initial est sur « Annuler » (l'option sûre par défaut). */
+/** In-app confirmation dialog (deletions) — replaces the native `confirm`
+ *  (not reliable under the Tauri 2 webview) with a dialog in the app's
+ *  theme. Escape and click on the backdrop close without confirming;
+ *  initial focus is on « Annuler » (the safe default option). */
 export default function ConfirmDialog({
   title,
   message,
-  confirmLabel = "Supprimer",
+  confirmLabel,
   onConfirm,
   onCancel,
 }: Props) {
-  // Échap = Annuler.
+  const t = useT();
+  // Escape = Cancel.
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       if (e.key === "Escape") onCancel();
@@ -48,10 +50,10 @@ export default function ConfirmDialog({
         <p>{message}</p>
         <div className="row">
           <button className="btn" autoFocus onClick={onCancel}>
-            Annuler
+            {t("common.cancel")}
           </button>
           <button className="btn danger" onClick={onConfirm}>
-            {confirmLabel}
+            {confirmLabel ?? t("common.delete")}
           </button>
         </div>
       </div>

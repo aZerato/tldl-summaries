@@ -1,13 +1,13 @@
-//! Frontend Wespeaker — log-mel fbank.
+//! Wespeaker frontend — log-mel fbank.
 //!
-//! Port exact de `wespeaker runtime/core/frontend/fbank.h` (`Compute`),
-//! validé bit-à-bit contre les golden vectors Python (fixtures
-//! `tests/fixtures/` + valeurs `ref.py`).
+//! Exact port of `wespeaker runtime/core/frontend/fbank.h` (`Compute`),
+//! validated bit-exact against the Python golden vectors (fixtures
+//! `tests/fixtures/` + `ref.py` values).
 //!
-//! Échelle d'entrée : échantillons **int16** 16 kHz mono — le runtime
-//! wespeaker lit le WAV en int16, la fbank consomme l'échelle int16 (pas
-//! normalisée). Le global-mean par fenêtre (`global_mean`) neutralise
-//! l'échelle absolue avant le run ONNX.
+//! Input scale: **int16** samples, 16 kHz mono — the wespeaker runtime
+//! reads the WAV in int16, the fbank consumes the int16 scale (not
+//! normalized). The per-window global-mean (`global_mean`) neutralizes
+//! the absolute scale before the ONNX run.
 
 use super::NUM_BINS;
 
@@ -17,11 +17,11 @@ const FRAME_SHIFT: usize = 160; // 10 ms
 const FFT_POINTS: usize = 512; // UpperPowerOfTwo(400)
 const NUM_FFT_BINS: usize = 256; // fft_points / 2
 
-/// Frontend log-mel (Wespeaker). Construit une fois, réutilisé par fenêtre.
+/// Log-mel frontend (Wespeaker). Built once, reused per window.
 pub struct Fbank {
-    /// Par bande mel : (premier bin FFT, poids des bins consécutifs).
+    /// Per mel band: (first FFT bin, weights of the consecutive bins).
     filters: Vec<(usize, Vec<f32>)>,
-    /// Fenêtre hamming 0.54 − 0.46·cos(2πi/(L−1)).
+    /// Hamming window 0.54 − 0.46·cos(2πi/(L−1)).
     window: Vec<f32>,
 }
 
@@ -30,8 +30,8 @@ impl Fbank {
         Self { filters: build_filters(), window: build_window() }
     }
 
-    /// Log-mel d'une slice 16 kHz i16 — une ligne de 80 par frame
-    /// (cadre 400, saut 160, `1 + (n−400)/160` frames ; `0` si `n < 400`).
+    /// Log-mel of a 16 kHz i16 slice — one row of 80 per frame
+    /// (frame 400, shift 160, `1 + (n−400)/160` frames; `0` if `n < 400`).
     pub fn compute(&self, wav: &[i16]) -> Vec<[f32; NUM_BINS]> {
         let n = wav.len();
         if n < FRAME_LEN {
@@ -47,32 +47,32 @@ impl Fbank {
     }
 }
 
-/// Une frame : offset DC → pré-emphasis 0.97 → fenêtre → FFT → puissance.
-/// Renvoie le spectre de puissance (256 bins, 0..255).
+/// One frame: DC offset → pre-emphasis 0.97 → window → FFT → power.
+/// Returns the power spectrum (256 bins, 0..255).
 fn frame_power(window: &[f32], frame: &[i16]) -> [f32; NUM_FFT_BINS] {
-    // Offset DC (moyenne de la frame).
+    // DC offset (mean of the frame).
     let mean: f32 = frame.iter().map(|&s| s as f32).sum::<f32>() / FRAME_LEN as f32;
     let mut d = [0.0f32; FRAME_LEN];
     for j in 0..FRAME_LEN {
         d[j] = frame[j] as f32 - mean;
     }
-    // Pré-emphasis 0.97, in-place arrière→avant (comme kaldi).
+    // Pre-emphasis 0.97, in-place back→front (like kaldi).
     for j in (1..FRAME_LEN).rev() {
         d[j] -= 0.97 * d[j - 1];
     }
     d[0] -= 0.97 * d[0]; // = d[0] · 0.03
-    // Fenêtre.
+    // Window.
     for j in 0..FRAME_LEN {
         d[j] *= window[j];
     }
-    // FFT 512 (zéro-padding), spectre complexe.
+    // FFT 512 (zero-padding), complex spectrum.
     let mut re = [0.0f32; FFT_POINTS];
     let mut im = [0.0f32; FFT_POINTS];
     for j in 0..FRAME_LEN {
         re[j] = d[j];
     }
     fft(&mut re, &mut im);
-    // Puissance des 256 premiers bins (0..255).
+    // Power of the first 256 bins (0..255).
     let mut power = [0.0f32; NUM_FFT_BINS];
     for i in 0..NUM_FFT_BINS {
         power[i] = re[i] * re[i] + im[i] * im[i];
@@ -80,8 +80,8 @@ fn frame_power(window: &[f32], frame: &[i16]) -> [f32; NUM_FFT_BINS] {
     power
 }
 
-/// Énergies log-mel d'une frame, à partir du spectre de puissance.
-/// Garde-eps contre le log 0 (bandes sans énergie).
+/// Log-mel energies of a frame, from the power spectrum.
+/// Eps guard against log 0 (bands without energy).
 fn frame_mels(filters: &[(usize, Vec<f32>)], power: &[f32; NUM_FFT_BINS], out: &mut [f32; NUM_BINS]) {
     let eps: f32 = 2.220_446_049_250_313e-16_f64 as f32;
     for b in 0..NUM_BINS {
@@ -95,8 +95,8 @@ fn frame_mels(filters: &[(usize, Vec<f32>)], power: &[f32; NUM_FFT_BINS], out: &
     }
 }
 
-/// Une frame : DC → pré-emphasis → fenêtre → FFT → puissance → énergie
-/// log-mel. Écrit dans `out` (80 valeurs).
+/// One frame: DC → pre-emphasis → window → FFT → power → log-mel
+/// energies. Written to `out` (80 values).
 fn compute_frame(
     filters: &[(usize, Vec<f32>)],
     window: &[f32],
@@ -107,12 +107,12 @@ fn compute_frame(
     frame_mels(filters, &power, out);
 }
 
-/// FFT in-place Cooley–Tukey itératif radix-2 (N = puissance de 2), convention
-/// avant `X[k] = Σ x[n]·e^(−2πi kn/N)` — même que `np.fft.rfft`.
+/// In-place iterative radix-2 Cooley–Tukey FFT (N = power of 2), forward
+/// convention `X[k] = Σ x[n]·e^(−2πi kn/N)` — same as `np.fft.rfft`.
 fn fft(re: &mut [f32], im: &mut [f32]) {
     let n = re.len();
-    // Périodisation par permutation bit-reverse (compteur incrémental
-    // en ordre bit-reverse : à chaque `i`, `j` vaut `bitreverse(i)`).
+    // Periodization by bit-reverse permutation (incremental counter
+    // in bit-reverse order: at each `i`, `j` is `bitreverse(i)`).
     let mut j = 0usize;
     for i in 1..n {
         let mut bit = n >> 1;
@@ -126,10 +126,10 @@ fn fft(re: &mut [f32], im: &mut [f32]) {
             im.swap(i, j);
         }
     }
-    // Papillons itératifs, décimation par temps (Cooley–Tukey) : au stade
-    // `half`, blocs de `2·half` (`k` pas `2·half`), `half` papillons par
-    // bloc — `t = W^j · x[k+j+half]`, `x[k+j+half] = x[k+j] − t`,
-    // `x[k+j] += t` — le twiddle `W = e^(−2πi/(2·half))` courant.
+    // Iterative butterflies, decimation in time (Cooley–Tukey): at stage
+    // `half`, blocks of `2·half` (`k` step `2·half`), `half` butterflies per
+    // block — `t = W^j · x[k+j+half]`, `x[k+j+half] = x[k+j] − t`,
+    // `x[k+j] += t` — current twiddle `W = e^(−2πi/(2·half))`.
     let mut half = 1usize;
     while half < n {
         let m = 2 * half;
@@ -158,8 +158,8 @@ fn fft(re: &mut [f32], im: &mut [f32]) {
     }
 }
 
-/// Filtres mel triangulaires (kaldi) : pour chaque bande, le premier bin FFT
-/// tombant dans (left, right) et les poids des bins consécutifs.
+/// Triangular mel filters (kaldi): for each band, the first FFT bin
+/// falling in (left, right) and the weights of the consecutive bins.
 fn build_filters() -> Vec<(usize, Vec<f32>)> {
     let low_freq: f64 = 20.0;
     let high_freq: f64 = SR / 2.0; // 8000
@@ -195,15 +195,15 @@ fn build_filters() -> Vec<(usize, Vec<f32>)> {
     filters
 }
 
-/// Fenêtre hamming sur `FRAME_LEN` (a = 2π/(L−1)).
+/// Hamming window over `FRAME_LEN` (a = 2π/(L−1)).
 fn build_window() -> Vec<f32> {
     let a = 2.0 * std::f64::consts::PI / (FRAME_LEN - 1) as f64;
     (0..FRAME_LEN).map(|i| (0.54 - 0.46 * (a * i as f64).cos()) as f32).collect()
 }
 
-/// Global-mean par bande (wespeaker `speaker_engine.cc` `ApplyMean`) :
-/// `feat[t][b] −= mean_b`, `mean_b = (1/T)·Σ_t feat[t][b]` — per-band,
-/// appliqué **par fenêtre** avant le run ONNX.
+/// Per-band global-mean (wespeaker `speaker_engine.cc` `ApplyMean`):
+/// `feat[t][b] −= mean_b`, `mean_b = (1/T)·Σ_t feat[t][b]` — per band,
+/// applied **per window** before the ONNX run.
 pub fn global_mean(feats: &mut [[f32; NUM_BINS]]) {
     let t = feats.len();
     if t == 0 {
@@ -230,7 +230,7 @@ pub fn global_mean(feats: &mut [[f32; NUM_BINS]]) {
 mod tests {
     use super::*;
 
-    /// Charge une fixture i16 (little-endian, 16 kHz).
+    /// Loads an i16 fixture (little-endian, 16 kHz).
     fn load_fixture(name: &str) -> Vec<i16> {
         let path = format!(
             "{}/src/diar/tests/fixtures/{}",
@@ -243,7 +243,7 @@ mod tests {
             .collect()
     }
 
-    /// Écart absolu max entre une ligne Rust et ses 8 valeurs golden.
+    /// Max absolute deviation between a Rust row and its 8 golden values.
     fn max_abs_err(got: &[f32; NUM_BINS], golden: &[f32; 8]) -> f32 {
         (0..8).map(|k| (got[k] - golden[k]).abs()).fold(0.0f32, f32::max)
     }
@@ -310,7 +310,7 @@ mod tests {
 
     #[test]
     fn fbank_filters_well_formed() {
-        // Aucune bande vide ; `first` cohérent avec les poids consécutifs.
+        // No empty band; `first` consistent with the consecutive weights.
         for (first, weights) in build_filters() {
             assert!(!weights.is_empty(), "bande mel vide");
             assert!(first < NUM_FFT_BINS);
@@ -323,7 +323,7 @@ mod tests {
         let a = load_fixture("tone_a_i16.bin");
         let mut fa = fb.compute(&a);
         global_mean(&mut fa);
-        // Après global-mean, chaque bande a une moyenne (sur T) nulle.
+        // After global-mean, each band has a zero mean (over T).
         let t = fa.len() as f32;
         for b in 0..NUM_BINS {
             let m: f32 = fa.iter().map(|row| row[b]).sum::<f32>() / t;
@@ -333,8 +333,8 @@ mod tests {
 
     #[test]
     fn fft_impulse_is_constant() {
-        // FFT d'une impulsion [1,0,…,0] = spectre constant [1,1,…,1]
-        // (verrouille la permutation bit-reverse + les papillons).
+        // FFT of an impulse [1,0,…,0] = constant spectrum [1,1,…,1]
+        // (locks in the bit-reverse permutation + the butterflies).
         for n in [4usize, 8, 16, 64, 512] {
             let mut re = vec![0.0f32; n];
             let mut im = vec![0.0f32; n];

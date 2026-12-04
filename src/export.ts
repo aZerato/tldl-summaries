@@ -1,18 +1,18 @@
-// F8 — Export : les contenus des fichiers d'export (txt / md / srt / json)
-// sont construits ici, côté frontend — qui détient les données du résultat
-// affiché (transcription, segments, intervenantes, résumé, modèles).
-// L'écriture est déléguée à la commande `save_export` (Rust), après choix
-// de la destination au dialog d'enregistrement natif (tauri-plugin-dialog).
+// F8 — Export: the contents of the export files (txt / md / srt / json)
+// are built here, on the frontend — which holds the data of the result
+// displayed (transcription, segments, speakers, summary, models).
+// The write is delegated to the `save_export` command (Rust), after
+// picking the destination in the native save dialog (tauri-plugin-dialog).
 import type { Segment, Transcription } from "./types";
 
-/** Horloge `m:ss` — même affichage que le reste de l'app. */
+/** `m:ss` clock — same display as the rest of the app. */
 export function fmtClock(secs: number): string {
   const m = Math.floor(secs / 60);
   const s = Math.floor(secs % 60);
   return `${m}:${s.toString().padStart(2, "0")}`;
 }
 
-/** Horodatage SRT `HH:MM:SS,mmm`. */
+/** SRT timestamp `HH:MM:SS,mmm`. */
 function srtTime(secs: number): string {
   const ms = Math.round(Math.max(0, secs) * 1000);
   const h = Math.floor(ms / 3_600_000);
@@ -23,15 +23,15 @@ function srtTime(secs: number): string {
   return `${p(h, 2)}:${p(m, 2)}:${p(s, 2)},${p(mm, 3)}`;
 }
 
-/** Transcription — **txt** : le texte intégral (même contenu que le bouton
- *  « Copier » de la page résultat). */
+/** Transcription — **txt**: the full text (same content as the
+ *  "Copy" button of the result page). */
 export function transcriptionTxt(text: string): string {
   return text;
 }
 
-/** Transcription — **md** : une ligne par segment — intervenante (si
- *  diarisation) + horloge + texte. Sans segments (ligne antérieure à la
- *  migration) : repli sur le texte intégral. */
+/** Transcription — **md**: one line per segment — speaker (if
+ *  diarization) + clock + text. No segments (row prior to the
+ *  migration): fallback on the full text. */
 export function transcriptionMd(segments: Segment[], text: string): string {
   if (segments.length === 0) return text;
   return segments
@@ -42,9 +42,9 @@ export function transcriptionMd(segments: Segment[], text: string): string {
     .join("\n");
 }
 
-/** Transcription — **srt** : index, `HH:MM:SS,mmm --> …`, texte —
- *  l'intervenante (si diarisation) figure dans la réplique
- *  (« Intervenante 1: … ») ; CRLF entre les cues (convention SRT). */
+/** Transcription — **srt**: index, `HH:MM:SS,mmm --> …`, text —
+ *  the speaker (if diarization) is in the line
+ *  (« Intervenante 1: … »); CRLF between cues (SRT convention). */
 export function transcriptionSrt(segments: Segment[]): string {
   return (
     segments
@@ -56,8 +56,8 @@ export function transcriptionSrt(segments: Segment[]): string {
   );
 }
 
-/** Résumé — **txt** : le Markdown du résumé sans ses marqueurs
- *  (titres, gras, italique, barré) — même contenu, sans balisage. */
+/** Summary — **txt**: the summary's Markdown without its markers
+ *  (headings, bold, italic, strikethrough) — same content, no markup. */
 export function summaryTxt(markdown: string): string {
   return markdown
     .split("\n")
@@ -73,20 +73,20 @@ export function summaryTxt(markdown: string): string {
     .join("\n");
 }
 
-/** Entrées du **package JSON complet** — traçabilité : modèles, version
- *  de l'app, dates (enregistrement + export). */
+/** Inputs of the **full JSON package** — traceability: models,
+ *  app version, dates (recording + export). */
 export interface PackageInput {
   file: string;
   durationSecs: number;
   sectionStart: number;
   sectionEnd: number;
-  /** Transcription complète (texte + segments + langue) — même forme que
-   *  le `transcription_json` consigné. */
+  /** Full transcription (text + segments + language) — same shape as
+   *  the recorded `transcription_json`. */
   transcription: Transcription;
-  /** Markdown du résumé ("" si indisponible). */
+  /** Markdown of the summary ("" if unavailable). */
   summary: string;
   summaryError: string | null;
-  /** Nom du contexte de prompt ("" = contexte par défaut). */
+  /** Name of the prompt context ("" = default context). */
   context: string;
   asrModel: string;
   llmModel: string;
@@ -94,12 +94,12 @@ export interface PackageInput {
   deviceNote: string | null;
   diarError: string | null;
   appVersion: string;
-  /** Horodatage Unix (secondes) de l'enregistrement ; `null` s'il n'y a
-   *  pas d'enregistrement sous-jacent (résultat en mémoire). */
+  /** Unix timestamp (seconds) of the recording; `null` if there is
+   *  no underlying recording (in-memory result). */
   created: number | null;
 }
 
-/** Le package complet (objet) — `JSON.stringify` à l'appelant. */
+/** The full package (object) — `JSON.stringify` by the caller. */
 export function buildPackage(input: PackageInput): Record<string, unknown> {
   const pkg: Record<string, unknown> = {
     format: "tldl-export",
@@ -123,7 +123,7 @@ export function buildPackage(input: PackageInput): Record<string, unknown> {
   return pkg;
 }
 
-/** Le package complet, sérialisé (indentation 2 + newline final). */
+/** The full package, serialized (indentation 2 + final newline). */
 export function packageJson(input: PackageInput): string {
   return JSON.stringify(buildPackage(input), null, 2) + "\n";
 }
