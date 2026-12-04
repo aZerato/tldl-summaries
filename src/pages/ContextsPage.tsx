@@ -13,20 +13,20 @@ function fmtDate(epoch: number): string {
   return new Date(epoch * 1000).toLocaleDateString();
 }
 
-/** Page dédiée : création / gestion des contextes de prompt (F15). */
+/** Dedicated page: creation / management of the prompt contexts (F15). */
 export default function ContextsPage() {
   const t = useT();
   const [rows, setRows] = useState<PromptContext[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // Formulaire : `editId` null = création, sinon modification.
+  // Form: `editId` null = creation, else modification.
   const [editId, setEditId] = useState<number | null>(null);
   const [name, setName] = useState("");
   const [instructions, setInstructions] = useState("");
   const [saving, setSaving] = useState(false);
-  // Suppression : `toDelete` posé = la boîte de confirmation est ouverte
-  // (pas de `confirm` natif — pas fiable sous le webview Tauri 2).
+  // Deletion: `toDelete` set = the confirmation dialog is open
+  // (no native `confirm` — not reliable under the Tauri 2 webview).
   const [toDelete, setToDelete] = useState<PromptContext | null>(null);
-  // F15 : ancre du formulaire (l'édition y remonte — voir `edit`).
+  // F15: form anchor (editing scrolls up to it — see `edit`).
   const formRef = useRef<HTMLDivElement>(null);
 
   async function load() {
@@ -53,8 +53,8 @@ export default function ContextsPage() {
     setEditId(c.id);
     setName(c.name);
     setInstructions(c.instructions);
-    // F15 : l'édition se fait dans le formulaire ci-dessus — on y remonte
-    // pour que la modification soit immédiatement visible.
+    // F15: the editing is done in the form above — scroll up
+    // to it so the modification is immediately visible.
     formRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 

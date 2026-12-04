@@ -39,11 +39,11 @@ export default function SettingsPage({ config, onChange }: Props) {
   const [saved, setSaved] = useState(false);
   const [dl, setDl] = useState<Dl | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // Suppression d'un modèle : `toDelete` posé = boîte ouverte.
+  // Deletion of a model: `toDelete` set = dialog open.
   const [toDelete, setToDelete] = useState<ModelInfo | null>(null);
 
-  // F18 : formulaire « modèle hors catalogue » (mode avancé) — l'utilisateur
-  // fournit l'URL d'un modèle autre que ceux conseillés.
+  // F18: "out-of-catalog model" form (advanced mode) — the user
+  // provides the URL of a model other than the recommended ones.
   const [cmKind, setCmKind] = useState<"asr" | "llm" | "diar">("llm");
   const [cmId, setCmId] = useState("");
   const [cmName, setCmName] = useState("");
@@ -77,15 +77,15 @@ export default function SettingsPage({ config, onChange }: Props) {
   const llm = models.filter((m) => m.kind === "llm");
   const diar = models.filter((m) => m.kind === "diar");
   const busy = dl !== null;
-  // F17 : `prov` = provider **persisté** (la vérité — le mode n'est actif
-  // qu'une fois persisté) ; `provDraft` = brouillon du formulaire.
+  // F17: `prov` = **persisted** provider (the truth — the mode is only
+  // active once persisted); `provDraft` = form draft.
   const prov = config.llmProvider;
   const [provDraft, setProvDraft] = useState<LlmProvider | null>(prov);
   const [provSaved, setProvSaved] = useState(false);
 
-  // F18 : progression du téléchargement hors catalogue (mêmes événements
-  // que F11) — le total connu est le `Content-Length`, sinon la taille
-  // saisie par l'utilisateur (0 = inconnue).
+  // F18: progress of the out-of-catalog download (same events as
+  // F11) — the known total is the `Content-Length`, else the size
+  // entered by the user (0 = unknown).
   const dlTotal = dl ? (dl.total > 0 ? dl.total : cmSize * MB) : 0;
   const dlPct = dl && dlTotal > 0 ? Math.min(100, (dl.received / dlTotal) * 100) : 0;
   const dlLabel = dl
@@ -127,8 +127,8 @@ export default function SettingsPage({ config, onChange }: Props) {
   }
 
   function doDelete(m: ModelInfo) {
-    // Boîte de confirmation in-app (pas de `window.confirm` — pas fiable
-    // sous le webview Tauri 2) : `toDelete` posé = la boîte est ouverte.
+    // In-app confirmation dialog (no `window.confirm` — not reliable
+    // under the Tauri 2 webview): `toDelete` set = the dialog is open.
     setToDelete(m);
   }
 
@@ -141,9 +141,9 @@ export default function SettingsPage({ config, onChange }: Props) {
       .catch((err) => setError(String(err)));
   }
 
-  // F18 : téléchargement du modèle hors catalogue — même contrat que F11
-  // (`.part` + renommage atomique, annulation gérée) ; le modèle est ensuite
-  // enregistré au sélecteur.
+  // F18: download of the out-of-catalog model — same contract as F11
+  // (`.part` + atomic rename, cancellation handled); the model is then
+  // registered in the selector.
   function downloadCustom() {
     if (!cmId.trim() || !cmName.trim() || !cmUrl.trim() || cmBusy) return;
     const id = cmId.trim();
@@ -156,9 +156,9 @@ export default function SettingsPage({ config, onChange }: Props) {
         setCmName("");
         setCmSize(0);
         setCmUrl("");
-        // Le backend est la source de vérité de `customModels` — on la
-        // recharge (sinon la prochaine sauvegarde étalerait une copie
-        // périmée du frontend).
+        // The backend is the source of truth of `customModels` — reload
+        // it (otherwise the next save would write a stale frontend
+        // copy).
         getConfig()
           .then(onChange)
           .catch(() => undefined);
@@ -177,11 +177,10 @@ export default function SettingsPage({ config, onChange }: Props) {
     cancelModelDownload(cmId.trim()).catch(() => undefined);
   }
 
-  // F17 : le provider est un **formulaire** — les champs (Base URL,
-  // modèle, clé) sont un brouillon, persistés au clic « Enregistrer »
-  // (pas de sauvegarde au clavier : un provider à moitié rempli ne doit
-  // pas être actif — l'app reste 100 % local tant qu'il n'est pas
-  // persisté).
+  // F17: the provider is a **form** — the fields (base URL,
+  // model, key) are a draft, persisted on the « Enregistrer » click
+  // (no save on typing: a half-filled provider must not be
+  // active — the app stays 100% local until it is persisted).
   function editProv(patch: Partial<LlmProvider>) {
     if (!provDraft) return;
     setProvDraft({ ...provDraft, ...patch });
@@ -425,9 +424,9 @@ export default function SettingsPage({ config, onChange }: Props) {
             checked={provDraft !== null}
             onChange={(e) => {
               setProvSaved(false);
-              // Cocher ouvre le formulaire (brouillon — rien n'est actif
-              // tant que « Enregistrer » n'est pas cliqué) ; décocher
-              // désactive le mode (config persistée à null).
+              // Checking opens the form (draft — nothing is active
+              // until « Enregistrer » is clicked); unchecking
+              // disables the mode (config persisted to null).
               if (e.target.checked) {
                 setProvDraft({
                   baseUrl: "http://localhost:11434/v1",

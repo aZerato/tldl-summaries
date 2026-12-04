@@ -26,12 +26,12 @@ import type {
 
 interface Props {
   config: AppConfig | null;
-  /** F15/F16 : le résultat + l'enregistrement consigné (re-résumé et
-   *  résumés par contexte depuis le résultat) ; `null` si la relance a
-   *  échoué. */
+  /** F15/F16: the result + the recorded recording (re-summary and
+   *  per-context summaries from the result); `null` if the refetch
+   *  failed. */
   onDone: (result: PipelineOutput, rec: HistoryRecord | null) => void;
   onGoContexts: () => void;
-  /** F16 : redirection vers un résultat existant du fichier choisi. */
+  /** F16: redirect to an existing result of the chosen file. */
   onOpenExisting: (rec: HistoryRecord) => void;
 }
 
@@ -49,32 +49,32 @@ export default function ImportPage({
   const [error, setError] = useState<string | null>(null);
   const [progress, setProgress] = useState<ProgressEvent | null>(null);
   const [dragging, setDragging] = useState(false);
-  // F15 : contexte de prompt (null = contexte « rencontre » par défaut).
+  // F15: prompt context (null = default « rencontre » context).
   const [contexts, setContexts] = useState<PromptContext[]>([]);
   const [contextId, setContextId] = useState<number | null>(null);
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState("");
   const [newInstructions, setNewInstructions] = useState("");
   const [creatingBusy, setCreatingBusy] = useState(false);
-  // F16 : résultats existants du fichier choisi (null = aucun/ inconnus).
+  // F16: existing results of the chosen file (null = none/unknown).
   const [existing, setExisting] = useState<HistoryRecord[] | null>(null);
-  // F16 : l'utilisateur a choisi de forcer une nouvelle analyse.
+  // F16: the user chose to force a new analysis.
   const [forced, setForced] = useState(false);
-  // F14 : coupe début/fin (sliders) — `null` = position par défaut
-  // (fichier complet). La section porte sur le **traitement** (ASR + LLM ne
-  // voient que la section), pas seulement l'affichage.
+  // F14: start/end cut (sliders) — `null` = default position
+  // (full file). The section applies to the **processing** (ASR + LLM see
+  // only the section), not only the display.
   const [secStart, setSecStart] = useState<number | null>(null);
   const [secEnd, setSecEnd] = useState<number | null>(null);
-  // F9 : nombre d'intervenants demandé au moment de la transcription
-  // (0 = auto). N'a de sens que si la séparation est activée en
-  // Configuration — sinon l'option n'apparaît pas dans la forme.
+  // F9: number of speakers requested at transcription time
+  // (0 = auto). Only meaningful if the separation is enabled in
+  // Settings — otherwise the option does not appear in the form.
   const [diarSpeakers, setDiarSpeakers] = useState(0);
 
   async function loadContexts() {
     try {
       const c = await listContexts();
       setContexts(c);
-      // Un favori disparu (supprimé) ne doit pas rester sélectionné.
+      // A gone (deleted) favorite must not remain selected.
       setContextId((id) => (id === null || c.some((x) => x.id === id) ? id : null));
     } catch (e) {
       setError(String(e));
@@ -100,10 +100,10 @@ export default function ImportPage({
     };
   }, []);
 
-  // Tauri 2 : le drop de fichiers est intercepté par la couche native — les
-  // événements DOM (dragover/drop) ne se déclenchent PAS dans le webview, et
-  // les `File` sandboxés n'exposent pas de `.path`. On écoute donc
-  // `onDragDropEvent`, qui fournit les chemins absolus des fichiers déposés.
+  // Tauri 2: the file drop is intercepted by the native layer — the
+  // DOM events (dragover/drop) do NOT fire in the webview, and the
+  // sandboxed `File`s do not expose `.path`. So `onDragDropEvent` is
+  // listened to, which provides the absolute paths of the dropped files.
   useEffect(() => {
     if (!isTauri) return;
     let unlisten: (() => void) | undefined;
@@ -117,7 +117,7 @@ export default function ImportPage({
         } else if (t === "enter" || t === "over") {
           setDragging(true);
         } else {
-          // "leave" : drag annulé ou sorti de la fenêtre.
+          // "leave": drag cancelled or out of the window.
           setDragging(false);
         }
       })
@@ -135,15 +135,15 @@ export default function ImportPage({
     setPath(p);
     setInfo(null);
     setError(null);
-    // F16 : l'état « forcée » ne vaut que pour le dernier fichier choisi.
+    // F16: the "forced" state only holds for the last file chosen.
     setExisting(null);
     setForced(false);
-    // F14 : la coupe repart sur le fichier complet pour chaque nouveau fichier.
+    // F14: the cut restarts on the full file for each new file.
     setSecStart(null);
     setSecEnd(null);
-    // F1 : validation de l'extension à l'import — un format non pris en
-    // charge donne un message clair (pas de plant, pas de ffprobe sur un
-    // non-média qui échouerait sans message lisible).
+    // F1: extension validation at import — an unsupported format gives
+    // a clear message (no crash, no ffprobe on a non-media that would
+    // fail without a readable message).
     if (!isSupportedExt(p)) {
       const e = extOf(p);
       setError(
@@ -184,7 +184,7 @@ export default function ImportPage({
     }
   }
 
-  // F15 : création rapide d'un contexte depuis l'import.
+  // F15: quick creation of a context from the import.
   async function createAndUse() {
     if (!newName.trim() || creatingBusy) return;
     setCreatingBusy(true);
@@ -213,16 +213,16 @@ export default function ImportPage({
         config.llmModel,
         config.language,
         contextId,
-        // F14 : section choisie (sliders) ; `null` = fichier complet.
+        // F14: chosen section (sliders); `null` = full file.
         secStart,
         secEnd,
-        // F9 : nombre d'intervenants choisi dans la forme (0 = auto).
+        // F9: number of speakers chosen in the form (0 = auto).
         diarSpeakers,
       );
-      // F15/F16 : le pipeline vient de consigner un nouvel enregistrement —
-      // c'est le plus récent pour le fichier (historique trié, plus récents
-      // d'abord). `null` si la relance échoue : le re-résumé reste possible
-      // via l'historique.
+      // F15/F16: the pipeline has just recorded a new recording —
+      // it is the most recent for the file (sorted history, most recent
+      // first). `null` if the refetch fails: re-summary stays possible
+      // via the history.
       let rec: HistoryRecord | null = null;
       try {
         const fresh = await historyForFile(path);
@@ -239,8 +239,9 @@ export default function ImportPage({
     }
   }
 
-  // F15/F16 : re-résumé **sans re-transcrire** — la transcription stockée est
-  // réutilisée, seule l'étape LLM est relancée (avec le contexte choisi).
+  // F15/F16: re-summary **without re-transcribing** — the stored
+  // transcription is reused, only the LLM step is relaunched (with the
+  // chosen context).
   async function resume() {
     if (!existing || existing.length === 0 || busy) return;
     setBusy(true);
@@ -291,9 +292,9 @@ export default function ImportPage({
         </div>
       )}
 
-      {/* F14 : pré-écoute du média source (protocole asset, cf. F13) +
-          coupe début/fin par sliders — la coupe porte sur le **traitement**
-          (ASR + LLM ne voient que la section) ; défaut = fichier complet. */}
+      {/* F14: preview of the source media (asset protocol, cf. F13) +
+          start/end cut by sliders — the cut applies to the **processing**
+          (ASR + LLM see only the section); default = full file. */}
       {info !== null && path !== null && (
         <div className="file-card section-card">
           <div className="file-name">{t("import.preview")}</div>
@@ -309,7 +310,7 @@ export default function ImportPage({
                 value={secStart ?? 0}
                 onChange={(e) => {
                   const v = Number(e.target.value);
-                  // Ne pas dépasser la fin courante (clamped, pas d'inversion).
+                  // Do not exceed the current end (clamped, no inversion).
                   setSecStart(Math.min(v, secEnd ?? info.durationSecs));
                 }}
               />
@@ -324,7 +325,7 @@ export default function ImportPage({
                 value={secEnd ?? info.durationSecs}
                 onChange={(e) => {
                   const v = Number(e.target.value);
-                  // Ne pas remonter sous le début courant.
+                  // Do not come back under the current start.
                   setSecEnd(Math.max(v, secStart ?? 0));
                 }}
               />
@@ -355,7 +356,7 @@ export default function ImportPage({
         </div>
       )}
 
-      {/* F16 : fichier déjà analysé — avertir, forcer ou rediriger. */}
+      {/* F16: file already analyzed — warn, force or redirect. */}
       {existing !== null && existing.length > 0 && (
         <div className="file-card">
           <div className="file-name">
@@ -406,10 +407,10 @@ export default function ImportPage({
 
       {progress && <Progress progress={progress} />}
 
-      {/* F15 : choix du contexte de prompt avant la synthèse. */}
+      {/* F15: choice of the prompt context before the synthesis. */}
       <div className="file-card">
-        {/* Le bouton est aligné sur le bas de la ligne (au niveau du
-            sélecteur, pas du libellé au-dessus). */}
+        {/* The button is aligned to the bottom of the row (level with
+            the selector, not the label above). */}
         <div className="row" style={{ marginTop: 0, alignItems: "flex-end" }}>
           <label className="field" style={{ margin: 0, flex: 1 }}>
             {t("import.contextLabel")}
@@ -489,9 +490,8 @@ export default function ImportPage({
       </div>
 
       <div className="row">
-        {/* F9 : option « Intervenants » (auto / N) au moment de la
-         *  transcription — affichée seulement si la séparation est
-         *  activée en Configuration. */}
+        {/* F9: "Speakers" option (auto / N) at transcription time —
+         *  displayed only if the separation is enabled in Settings. */}
         {config?.diarize && (
           <label className="field" style={{ margin: 0 }}>
             {t("import.speakers")}
@@ -514,9 +514,9 @@ export default function ImportPage({
             !isSupportedExt(path) ||
             busy ||
             info?.hasAudio === false ||
-            // F16 : un résultat existe — trancher d'abord (re-résumer sans
-            // re-transcrire / rediriger / forcer) ; la synthèse complète
-            // (avec re-transcription) ne se lance qu'une fois forcée.
+            // F16: a result exists — decide first (re-summarize without
+            // re-transcribing / redirect / force); the full synthesis
+            // (with re-transcription) starts only once forced.
             (existing !== null && existing.length > 0 && !forced)
           }
           onClick={run}
@@ -531,8 +531,8 @@ export default function ImportPage({
   );
 }
 
-// F1 : les 11 extensions acceptées (audio + vidéo) — miroir des filtres du
-// sélecteur et du critère « les 11 extensions ci-dessus acceptées ».
+// F1: the 11 accepted extensions (audio + video) — mirror of the
+// selector filters and of the "11 accepted extensions" criterion.
 const SUPPORTED_EXT = [
   "wav",
   "mp3",
@@ -555,8 +555,8 @@ function isSupportedExt(p: string): boolean {
   return e !== "" && SUPPORTED_EXT.includes(e);
 }
 
-// Durée « X min Y s » / « Y s » — traduite (F20) ; `t` = la fonction de
-// la page courante.
+// Duration « X min Y s » / « Y s » — translated (F20); `t` = the function
+// of the current page.
 function makeFormatDuration(t: T) {
   return (secs: number): string => {
     const m = Math.floor(secs / 60);

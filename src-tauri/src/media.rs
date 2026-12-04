@@ -1,8 +1,8 @@
-//! Média : sonde (ffprobe) + conversion WAV PCM 16 kHz mono (ffmpeg).
+//! Media: probing (ffprobe) + WAV PCM 16 kHz mono conversion (ffmpeg).
 //!
-//! C5 : la vidéo est convertie en audio **dans** l'app.
-//! Embarquement des binaires FFmpeg : `assets/ffmpeg/<cible>/`, résolus sans
-//! variable d'env (bundle Tauri en release, repo en dev) — cf. `resolve`.
+//! C5: the video is converted to audio **inside** the app.
+//! Bundled FFmpeg binaries: `assets/ffmpeg/<target>/`, resolved without an
+//! env variable (Tauri bundle in release, repo in dev) — see `resolve`.
 
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -18,11 +18,11 @@ pub struct MediaInfo {
     pub format: String,
 }
 
-/// Résolution du binaire FFmpeg, sans dépendre d'une variable d'environnement :
+/// FFmpeg binary resolution, without relying on an environment variable:
 /// 1) `TLDL_FFMPEG_DIR` (override — E2E / tests),
-/// 2) bundle release : `<exe>/_up_/assets/ffmpeg/` (Tauri `resources`),
-/// 3) dev : `assets/ffmpeg/` du repo (recherche par remontée depuis l'exécutable),
-/// 4) sinon le PATH système.
+/// 2) release bundle: `<exe>/_up_/assets/ffmpeg/` (Tauri `resources`),
+/// 3) dev: the repo's `assets/ffmpeg/` (searched by walking up from the executable),
+/// 4) otherwise the system PATH.
 pub fn resolve(name: &str) -> String {
     let bin = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     if let Ok(dir) = std::env::var("TLDL_FFMPEG_DIR") {
@@ -39,8 +39,8 @@ pub fn resolve(name: &str) -> String {
     bin
 }
 
-/// Cherche `bin` directement dans `base`, sinon dans l'un de ses sous-dossiers
-/// (les binaires FFmpeg sont posés sous `assets/ffmpeg/<cible>/`).
+/// Looks for `bin` directly in `base`, otherwise in one of its subfolders
+/// (the FFmpeg binaries are laid under `assets/ffmpeg/<target>/`).
 fn find_in(base: &Path, bin: &str) -> Option<PathBuf> {
     let direct = base.join(bin);
     if direct.exists() {
@@ -59,16 +59,16 @@ fn find_in(base: &Path, bin: &str) -> Option<PathBuf> {
     None
 }
 
-/// Dossiers candidats, du plus spécifique au plus général.
+/// Candidate folders, most specific to most general.
 fn local_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe_dir) = exe.parent() {
-            // 2) Bundle release : `../assets/ffmpeg/` embarqué par Tauri, posé
-            //    sous `<exe>/_up_/assets/ffmpeg/` (règle `_up_` des resources).
+            // 2) Release bundle: `../assets/ffmpeg/` shipped by Tauri, laid
+            //    under `<exe>/_up_/assets/ffmpeg/` (`_up_` rule of resources).
             dirs.push(exe_dir.join("_up_").join("assets").join("ffmpeg"));
-            // 3) Dev : remontée depuis l'exécutable jusqu'à la racine du repo,
-            //    en cherchant `assets/ffmpeg` à chaque niveau.
+            // 3) Dev: walk up from the executable to the repo root,
+            //    looking for `assets/ffmpeg` at each level.
             let mut cur: Option<&Path> = Some(exe_dir);
             while let Some(d) = cur {
                 dirs.push(d.join("assets").join("ffmpeg"));
@@ -85,8 +85,8 @@ fn run(cmd: &mut Command) -> Result<String, String> {
             Ok(String::from_utf8_lossy(&out.stdout).into_owned())
         }
         Ok(out) => {
-            // `-v quiet` : un échec sans détail (ex. sonde d'un non-média)
-            // laisse `stderr` vide — on ne termine pas sur « a échoué : ».
+            // `-v quiet`: a failure with no detail (e.g. probing a non-media)
+            // leaves `stderr` empty — we don't end on "failed: ".
             let stderr_str = String::from_utf8_lossy(&out.stderr);
             let stderr = stderr_str.trim();
             Err(if stderr.is_empty() {
@@ -111,7 +111,7 @@ fn run(cmd: &mut Command) -> Result<String, String> {
     }
 }
 
-/// Sonde du média : format, durée, présence des pistes vidéo/audio.
+/// Media probe: format, duration, presence of video/audio tracks.
 pub fn probe(path: &str) -> Result<MediaInfo, String> {
     let mut cmd = Command::new(resolve("ffprobe"));
     cmd.args(["-v", "quiet", "-print_format", "json", "-show_format", "-show_streams"]);
@@ -150,26 +150,26 @@ pub fn probe(path: &str) -> Result<MediaInfo, String> {
     })
 }
 
-/// Convertit le média — ou une **section** `[start, end]` du fichier source
-/// (F14, travail par section) — en WAV PCM 16 kHz mono, le format natif de
+/// Converts the media — or a **section** `[start, end]` of the source file
+/// (F14, section work) — to WAV PCM 16 kHz mono, the native format of
 /// whisper.cpp.
 ///
-/// `start`/`end` : bornes **absolues** dans le fichier source (secondes).
-/// `start = 0` et `end` = durée totale = fichier complet. La conversion ne
-/// produit que la section (pas le reste du fichier) : c'est ce que
-/// transcrit l'ASR, et les horodatages qu'il émet sont donc relatifs à la
-/// section (0-based) — le pipeline les décale de `start` (cf. `pipeline`).
+/// `start`/`end`: **absolute** bounds in the source file (seconds).
+/// `start = 0` and `end` = total duration = whole file. The conversion only
+/// produces the section (not the rest of the file): that is what the ASR
+/// transcribes, so the timestamps it emits are therefore relative to the
+/// section (0-based) — the pipeline shifts them by `start` (see `pipeline`).
 pub fn to_wav_16k(input: &Path, output: &Path, start: f64, end: f64) -> Result<(), String> {
     let mut cmd = Command::new(resolve("ffmpeg"));
     cmd.args(["-hide_banner", "-nostdin"]);
-    // Saut d'entrée : positionne la lecture sur `start` (rapide, précis
-    // pour l'audio) sans décoder l'avant de la section.
+    // Input seek: positions the read at `start` (fast, precise for audio)
+    // without decoding the part before the section.
     if start > 0.0 {
         cmd.args(["-ss", &format!("{start:.3}")]);
     }
     cmd.args(["-i"]);
     cmd.arg(input);
-    // Durée de la section : borne la production de la WAV sur `[start, end]`.
+    // Section duration: bounds the WAV production to `[start, end]`.
     let dur = (end - start).max(0.0);
     if dur > 0.0 {
         cmd.args(["-t", &format!("{dur:.3}")]);

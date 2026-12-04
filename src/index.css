@@ -11,7 +11,7 @@
   --accent-line: rgba(255, 138, 30, 0.4);
   --border: #2b2e35;
   --error: #ff6b6b;
-  /* F9 : teintes des intervenants (par ordre d'apparition). */
+  /* F9: speaker tints (in order of appearance). */
   --spk-0: #ff8a1e;
   --spk-1: #5aa2ff;
   --spk-2: #4fd08c;
@@ -36,7 +36,7 @@ textarea {
   font-family: inherit;
 }
 
-/* Barres de défilement discrètes, pouce orange au survol. */
+/* Discreet scrollbars, orange thumb on hover. */
 ::-webkit-scrollbar {
   width: 10px;
 }
@@ -54,7 +54,7 @@ textarea {
   background: var(--accent-line);
 }
 
-/* ── Cadre de l'app ─────────────────────────────────────────────── */
+/* ── App frame ──────────────────────────────────────────────────── */
 
 .app {
   display: flex;
@@ -80,7 +80,7 @@ textarea {
   letter-spacing: 0.5px;
 }
 
-/* Point « enregistrement » : la signature du thème. */
+/* "Record" dot: the signature of the theme. */
 .brand::after {
   content: "";
   width: 7px;
@@ -139,7 +139,7 @@ textarea {
   overflow: auto;
 }
 
-/* ── Mise en page des pages ──────────────────────────────────────── */
+/* ── Page layout ─────────────────────────────────────────────────── */
 
 .page {
   max-width: 860px;
@@ -155,7 +155,7 @@ textarea {
   padding-bottom: 10px;
 }
 
-/* Trait orange sous le titre de page. */
+/* Orange line under the page title. */
 .page > h2::after {
   content: "";
   position: absolute;
@@ -199,7 +199,7 @@ code {
   font-size: 12px;
 }
 
-/* ── Boutons ─────────────────────────────────────────────────────── */
+/* ── Buttons ─────────────────────────────────────────────────────── */
 
 .btn {
   background: var(--bg-card);
@@ -246,7 +246,7 @@ code {
   color: #fff;
 }
 
-/* Bouton texte (sans chrome) — ex. liens de navigation secondaires. */
+/* Text button (no chrome) — e.g. secondary navigation links. */
 .link {
   background: none;
   border: none;
@@ -287,7 +287,7 @@ textarea:focus-visible,
   outline-offset: 2px;
 }
 
-/* ── Import (drop, fiche de fichier) ─────────────────────────────── */
+/* ── Import (drop, file card) ────────────────────────────────────── */
 
 .drop {
   border: 2px dashed var(--border);
@@ -321,7 +321,7 @@ textarea:focus-visible,
   word-break: break-all;
 }
 
-/* ── Progression (pipeline + téléchargements) ───────────────────── */
+/* ── Progress (pipeline + downloads) ────────────────────────────── */
 
 .progress {
   margin-top: 16px;
@@ -347,7 +347,7 @@ textarea:focus-visible,
   transition: width 0.2s;
 }
 
-/* ── Erreurs / avertissements ────────────────────────────────────── */
+/* ── Errors / warnings ───────────────────────────────────────────── */
 
 .error {
   margin-top: 16px;
@@ -360,7 +360,7 @@ textarea:focus-visible,
   background: rgba(255, 107, 107, 0.07);
 }
 
-/* ── Résumé ──────────────────────────────────────────────────────── */
+/* ── Summary ─────────────────────────────────────────────────────── */
 
 pre.markdown {
   background: var(--bg-card);
@@ -373,7 +373,7 @@ pre.markdown {
   line-height: 1.55;
 }
 
-/* ── Segments de transcription ───────────────────────────────────── */
+/* ── Transcription segments ──────────────────────────────────────── */
 
 .segments {
   list-style: none;
@@ -398,7 +398,7 @@ pre.markdown {
   min-width: 42px;
 }
 
-/* F9 : badge intervenante du segment (teinte par ordre d'apparition). */
+/* F9: speaker badge of the segment (tint by order of appearance). */
 .segment-speaker {
   font-size: 0.82rem;
   font-weight: 600;
@@ -406,7 +406,7 @@ pre.markdown {
   min-width: 118px;
 }
 
-/* ── Cartes & modèles ─────────────────────────────────────────────── */
+/* ── Cards & models ───────────────────────────────────────────────── */
 
 .card {
   background: var(--bg-card);
@@ -416,7 +416,7 @@ pre.markdown {
   margin-bottom: 16px;
 }
 
-/* Libellé de section : orange, capitales — marque du thème. */
+/* Section label: orange, uppercase — mark of the theme. */
 .card > h3 {
   color: var(--accent);
   font-size: 12px;
@@ -502,7 +502,7 @@ pre.markdown {
   padding: 1px 8px;
 }
 
-/* ── Champs de formulaire ────────────────────────────────────────── */
+/* ── Form fields ─────────────────────────────────────────────────── */
 
 .field {
   display: flex;
@@ -513,7 +513,7 @@ pre.markdown {
   color: var(--muted);
 }
 
-/* `.field` en ligne : checkbox + libellé sur une seule ligne. */
+/* `.field` in line: checkbox + label on a single line. */
 .field-check {
   flex-direction: row;
   align-items: center;
@@ -569,7 +569,7 @@ textarea::placeholder {
   font-size: 13px;
 }
 
-/* ── Historique / listes ─────────────────────────────────────────── */
+/* ── History / lists ─────────────────────────────────────────────── */
 
 .history-list {
   display: flex;
@@ -603,8 +603,8 @@ textarea::placeholder {
   word-break: break-all;
 }
 
-/* F7 : historique groupé par fichier — un groupe par fichier (même
-   transcription), lignes = variantes de résumé (contexte + date). */
+/* F7: history grouped by file — one group per file (same
+   transcription), rows = summary variants (context + date). */
 .history-group {
   background: var(--bg-card);
   border: 1px solid var(--border);
@@ -612,8 +612,8 @@ textarea::placeholder {
   padding: 10px 12px;
 }
 
-/* F19 : en-tête de groupe glissable — déplace TOUS les résumés du fichier
-   (même transcription), pas un seul résumé. */
+/* F19: draggable group header — moves ALL the summaries of the file
+   (same transcription), not a single summary. */
 .history-group-head {
   display: flex;
   gap: 10px;
@@ -647,7 +647,7 @@ textarea::placeholder {
   background: var(--bg-soft);
 }
 
-/* F15 : formulaire de création/édition des contextes de prompt. */
+/* F15: create/edit form of the prompt contexts. */
 .context-form {
   background: var(--bg-card);
   border: 1px solid var(--border);
@@ -657,8 +657,8 @@ textarea::placeholder {
   margin-top: 16px;
 }
 
-/* Espace sous le formulaire : la liste des contextes (ou le message
-   « Aucun contexte… ») ne doit pas coller au bord du formulaire. */
+/* Space under the form: the contexts list (or the
+   "No context…" message) must not stick to the edge of the form. */
 .context-form + * {
   margin-top: 16px;
 }
@@ -683,8 +683,8 @@ textarea {
   overflow: hidden;
 }
 
-/* F13 : lecteur du média source (protocole asset Tauri) + segments
-   synchronisés (clic = saut, segment en cours surligné). */
+/* F13: player of the source media (Tauri asset protocol) +
+   synchronized segments (click = jump, current segment highlighted). */
 .player {
   width: 100%;
   margin-top: 16px;
@@ -698,7 +698,7 @@ audio {
   margin-top: 16px;
 }
 
-/* F14 : pré-écoute à l'import + sliders de coupe début/fin. */
+/* F14: preview at import + start/end cut sliders. */
 .section-card input[type="range"] {
   width: 100%;
   accent-color: var(--accent);
@@ -717,7 +717,7 @@ audio {
   outline: 1px solid var(--accent);
 }
 
-/* F15/F16 : re-résumé depuis le résultat (LLM seul, contexte choisi). */
+/* F15/F16: re-summary from the result (LLM only, chosen context). */
 .resum {
   display: flex;
   gap: 10px;
@@ -735,14 +735,14 @@ audio {
   margin-left: auto;
 }
 
-/* Le libellé de re-résumé prend l'espace restant — le sélecteur de contexte
-   est calé au bord **droit** de la carte (les libellés EN y sont plus longs). */
+/* The re-summary label takes the remaining space — the context selector
+   is pinned to the **right** edge of the card (the EN labels are longer there). */
 .resum > span.muted {
   flex: 1;
   min-width: 0;
 }
 
-/* F15/F16 : résumés par contexte (page Résultat). */
+/* F15/F16: summaries by context (Result page). */
 .summ-title {
   margin: 24px 0 8px;
   font-size: 12px;
@@ -757,9 +757,9 @@ audio {
   background: var(--accent-soft);
 }
 
-/* F19 : dossiers de rangement (panneau latéral + drag & drop). */
+/* F19: storage folders (side panel + drag & drop). */
 
-/* La page Historique s'élargit pour le panneau + la liste. */
+/* The History page widens for the panel + the list. */
 .page.wide {
   max-width: 1120px;
 }
@@ -798,7 +798,7 @@ audio {
   min-width: 0;
 }
 
-/* Item du panneau (cible de drop) : « Sans dossier » + un par dossier. */
+/* Panel item (drop target): « Sans dossier » + one per folder. */
 .folder-item {
   display: flex;
   gap: 10px;
@@ -819,7 +819,7 @@ audio {
   border-color: var(--accent-line);
 }
 
-/* Cible de drop (F19) : le dossier survolé pendant un glisser. */
+/* Drop target (F19): the folder hovered during a drag. */
 .folder-item.drop-over {
   border-color: var(--accent);
   background: var(--accent-soft);
@@ -832,21 +832,21 @@ audio {
   white-space: nowrap;
 }
 
-/* F19 : ligne en cours de glissée (pilotée par POINTUEUR) — atténuée. */
+/* F19: row being dragged (driven by POINTER) — dimmed. */
 .history-row.dragging {
   opacity: 0.5;
 }
 
-/* Sélecteur de dossier par ligne (alternative au glisser-déposer). */
+/* Per-row folder selector (alternative to drag & drop). */
 .folder-pick {
   max-width: 170px;
   flex-shrink: 0;
 }
 
-/* F8 : sélecteur d'export (page Résultat) — largeur bornée pour que
-   l'en-tête garde le bouton « Copier » ; hauteur calée sur le bouton
-   (`.btn`) pour l'alignement dans la `.row`. Le placeholder « Exporter… »
-   se suffit (le libellé au-dessus cassait l'alignement). */
+/* F8: export selector (Result page) — width bounded so that
+   the header keeps the "Copy" button; height matched to the button
+   (`.btn`) for alignment in the `.row`. The "Export…" placeholder
+   is enough (the label above broke the alignment). */
 .export-pick {
   max-width: 230px;
   font-size: 14px;
@@ -854,10 +854,10 @@ audio {
   border-radius: 8px;
 }
 
-/* F19 : drag & drop par POINTUEUR (pression + déplacement + relâche) —
-   découplé du dépôt de fichiers OS (F1, natif de wry). */
-/* Ghost qui suit le curseur — `pointer-events: none` (ne gêne pas le
-   hit-test `elementFromPoint`). */
+/* F19: drag & drop by POINTER (press + move + release) —
+   decoupled from the OS file drop (F1, native to wry). */
+/* Ghost following the cursor — `pointer-events: none` (does not
+   disturb the `elementFromPoint` hit-test). */
 .dnd-ghost {
   position: fixed;
   z-index: 1000;
@@ -877,19 +877,19 @@ audio {
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
 }
 
-/* Pendant un glisser (classe posée sur <body>) : pas de sélection de texte,
-   curseur « en train de porter ». */
+/* During a drag (class set on <body>): no text selection,
+   cursor "carrying". */
 body.tldl-dnd {
   user-select: none;
   cursor: grabbing;
 }
 
-/* ── Boîte de confirmation (suppressions) ─────────────────────────── */
+/* ── Confirm dialog (deletions) ───────────────────────────────────── */
 
 .confirm-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 1100; /* au-dessus du ghost de glisser-déposer (1000) */
+  z-index: 1100; /* above the drag & drop ghost (1000) */
   display: flex;
   align-items: center;
   justify-content: center;

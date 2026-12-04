@@ -1,49 +1,49 @@
-// F20 — i18n de l'interface (FR/EN).
+// F20 — UI i18n (FR/EN).
 //
-// Une **seule** source de vérité : `config.language` (auto / fr / en) —
-// elle pilote l'interface ici, le bias ASR et la langue du prompt de
-// résumé (cf. src-tauri/src/llm/mod.rs). Pas de lib i18n : deux tables de
-// chaînes (FR/EN) + un contexte React minimal.
+// One **single** source of truth: `config.language` (auto / fr / en) —
+// it drives the UI here, the ASR bias and the summary prompt language
+// (cf. src-tauri/src/llm/mod.rs). No i18n lib: two string tables
+// (FR/EN) + a minimal React context.
 //
-// - `auto` (et codes inconnus) → interface **FR** (valeur par défaut) ;
-// - `fr` → FR ; `en` → EN.
+// - `auto` (and unknown codes) → **FR** UI (default value);
+// - `fr` → FR; `en` → EN.
 
 import { createContext, useContext } from "react";
 
 export type UiLang = "fr" | "en";
 
-/** Déduit la langue d'interface de `config.language` (FR par défaut). */
+/** Derives the UI language from `config.language` (FR by default). */
 export function uiLangFor(language: string | null | undefined): UiLang {
   return language === "en" ? "en" : "fr";
 }
 
-/** F20 : langue par défaut au **premier lancement** — celle du système
- *  (`navigator.language` du webview, « fr-FR », « en-US »…) → `fr` /
- *  `en` ; `null` si ni l'un ni l'autre (on garde la valeur par défaut
- *  `auto` — interface FR). */
+/** F20: default language on **first launch** — the system one
+ *  (the webview's `navigator.language`, « fr-FR », « en-US »…) → `fr` /
+ *  `en`; `null` if neither (keep the default value
+ *  `auto` — FR UI). */
 export function systemUiLang(navigatorLanguage: string): UiLang | null {
   const p = (navigatorLanguage || "").slice(0, 2).toLowerCase();
   if (p === "fr" || p === "en") return p;
   return null;
 }
 
-// F20 : les enregistrements antérieurs à la consignation vide portent le
-// libellé **FR figé** du contexte par défaut dans `context_name` — à
-// traiter comme le contexte par défaut à l'affichage (pas affiché tel
-// quel en interface EN).
+// F20: recordings prior to the empty-context convention carry the
+// **FR frozen** label of the default context in `context_name` — to
+// be treated as the default context at display time (not shown as-is
+// in the EN UI).
 export const LEGACY_DEFAULT_CONTEXT = "Contexte par défaut";
 
-/** `true` si le nom de contexte est le **défaut** : vide d'origine
- *  (nouveaux enregistrements) **ou** le libellé FR figé des
- *  enregistrements antérieurs. */
+/** `true` if the context name is the **default**: empty from the start
+ *  (new recordings) **or** the FR frozen label of
+ *  prior recordings. */
 export function isDefaultContext(name: string | null | undefined): boolean {
   return !name || name === LEGACY_DEFAULT_CONTEXT;
 }
 
-// Convention des clés : `{page}.{libellé}` ; les chaînes partagées sont
-// sous `common.` / `app.`. Les tokens d'interpolation sont `{nom}`.
+// Key convention: `{page}.{label}`; shared strings are under
+// `common.` / `app.`. Interpolation tokens are `{name}`.
 const MSG = {
-  // ── Coquille ──
+  // ── Shell ──
   "app.tagline": {
     fr: "transcription + résumé · 100 % local",
     en: "transcription + summary · 100% local",
@@ -54,7 +54,7 @@ const MSG = {
   "nav.contexts": { fr: "Contextes", en: "Contexts" },
   "nav.settings": { fr: "Configuration", en: "Settings" },
 
-  // ── Commun ──
+  // ── Common ──
   "common.cancel": { fr: "Annuler", en: "Cancel" },
   "common.delete": { fr: "Supprimer", en: "Delete" },
   "common.save": { fr: "Enregistrer", en: "Save" },
@@ -79,7 +79,7 @@ const MSG = {
   "common.mb": { fr: "{n} Mo", en: "{n} MB" },
   "common.go": { fr: "Go", en: "GB" },
 
-  // ── Barre de progression (étapes du pipeline) ──
+  // ── Progress bar (pipeline steps) ──
   "progress.probe": {
     fr: "Lecture du fichier…",
     en: "Reading file…",
@@ -217,7 +217,7 @@ const MSG = {
     en: "Instructions for the summary — the transcription stays identical",
   },
 
-  // ── Historique ──
+  // ── History ──
   "history.title": { fr: "Historique", en: "History" },
   "history.intro": {
     fr: "Traitements conservés localement (SQLite), groupés par fichier : même transcription, une ligne par variante de résumé (contexte + date). Glissez une ligne (ou un en-tête de groupe) sur un dossier pour le ranger ; « Sans dossier » le sort.",
@@ -284,7 +284,7 @@ const MSG = {
     en: "Group · {file} ({n} {unit})",
   },
 
-  // ── Résultat ──
+  // ── Result ──
   "result.tabSummary": { fr: "Résumé", en: "Summary" },
   "result.tabTranscription": {
     fr: "Transcription",
@@ -370,7 +370,7 @@ const MSG = {
     en: "Play from this segment",
   },
 
-  // ── Contextes ──
+  // ── Contexts ──
   "contexts.title": {
     fr: "Contextes de prompt",
     en: "Prompt contexts",
@@ -412,7 +412,7 @@ const MSG = {
     en: "Delete the \u201c{name}\u201d context?",
   },
 
-  // ── Configuration ──
+  // ── Settings ──
   "settings.title": { fr: "Configuration", en: "Settings" },
   "settings.intro": {
     fr: "Les modèles sont stockés localement, téléchargement opt-in. Hors ligne : déposez les fichiers GGUF/.bin à la main dans le dossier models/ de l'app.",
@@ -557,7 +557,7 @@ export type MsgKey = keyof typeof MSG;
 
 type Vars = Record<string, string | number>;
 
-/** Traduit une clé (tokens `{nom}` remplacés par `vars`). */
+/** Translates a key (`{name}` tokens replaced by `vars`). */
 export type T = (key: MsgKey, vars?: Vars) => string;
 
 export function makeT(lang: UiLang): T {
@@ -572,8 +572,8 @@ export function makeT(lang: UiLang): T {
   };
 }
 
-// Contexte React : `App` fournit la `t` courante (issue de
-// `config.language`) ; les composants l'obtiennent via `useT()`.
+// React context: `App` provides the current `t` (derived from
+// `config.language`); components get it via `useT()`.
 const fallback: T = (k) => MSG[k].fr;
 export const I18nContext = createContext<T>(fallback);
 

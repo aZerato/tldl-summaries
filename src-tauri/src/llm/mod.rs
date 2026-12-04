@@ -1,10 +1,10 @@
-//! LLM — résumé structuré (llama.cpp b10884, ADR-003).
+//! LLM — structured summarization (llama.cpp b10884, ADR-003).
 //!
-//! Le moteur tourne dans le **processus dédié** `tldl-llm`
-//! (`src/tldl_llm_bin.rs`) : le ggml de whisper.cpp et celui de llama.cpp
-//! ne peuvent pas cohabiter dans un même binaire (mêmes symboles C
-//! `ggml_*`, ABIs différentes). `summarize` lance le binaire, relaie la
-//! progression token par token (stderr) et rapporte le Markdown.
+//! The engine runs in the **dedicated process** `tldl-llm`
+//! (`src/tldl_llm_bin.rs`): the ggml of whisper.cpp and the one of
+//! llama.cpp cannot coexist in the same binary (same C symbols
+//! `ggml_*`, different ABIs). `summarize` launches the binary, relays
+//! progress token by token (stderr) and reports the Markdown.
 
 use crate::asr::Transcription;
 use std::io::{BufRead, Read};
@@ -15,14 +15,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone)]
 pub struct LlmConfig {
-    /// Identifiant du modèle : catalogue local (llama.cpp) si `provider`
-    /// est `None`, **identifiant côté provider** si F17 actif.
+    /// Model identifier: local catalog (llama.cpp) if `provider`
+    /// is `None`, **provider-side identifier** if F17 is active.
     pub model: String,
-    /// Résumé déterministe : 0.3 par défaut (cf. docs/models.md)
+    /// Deterministic summary: 0.3 by default (see docs/models.md)
     pub temperature: f32,
     pub max_tokens: u32,
-    /// F17 : provider LLM distant (OpenAI-compatible) — `None` = LLM local
-    /// (llama.cpp) par défaut. Opt-in « à ses risques » (réseau).
+    /// F17: remote LLM provider (OpenAI-compatible) — `None` = local LLM
+    /// (llama.cpp) by default. Opt-in "at your own risk" (network).
     pub provider: Option<crate::config::LlmProvider>,
 }
 
@@ -37,26 +37,26 @@ impl Default for LlmConfig {
     }
 }
 
-/// F20 : la langue (auto / fr / en) pilote le **prompt de résumé** — les
-/// instructions, les sections et la langue de sortie. Le prompt est écrit
-/// dans la langue cible (pas de mélange FR/EN) pour un résumé homogène :
-/// - `auto` : prompt FR, résumé « dans la langue de la transcription » ;
-/// - `fr` : prompt FR, résumé en français ;
-/// - `en` : prompt EN, résumé en anglais.
+/// F20: the language (auto / fr / en) drives the **summary prompt** —
+/// instructions, sections and output language. The prompt is written
+/// in the target language (no FR/EN mix) for a homogeneous summary:
+/// - `auto`: FR prompt, summary "in the language of the transcription";
+/// - `fr`: FR prompt, summary in French;
+/// - `en`: EN prompt, summary in English.
 struct Prompts {
-    /// Intro « avec les intervenants » (F9).
+    /// Intro "with the speakers" (F9).
     speakers_intro: &'static str,
-    /// Intro texte intégral (pas de diarisation).
+    /// Full-text intro (no diarization).
     plain_intro: &'static str,
-    /// Intervenant·te non identifiée (F9).
+    /// Unidentified speaker (F9).
     speaker_unknown: &'static str,
-    /// Rôle de l'assistant.
+    /// Assistant role.
     role: &'static str,
-    /// « Produis un résumé en Markdown avec exactement ces sections : ».
+    /// "Produce a summary in Markdown with exactly these sections:".
     produce_intro: &'static str,
-    /// Les 4 sections + hints (Synthèse / Points clés / Décisions / Actions).
+    /// The 4 sections + hints (Summary / Key points / Decisions / Actions).
     sections: &'static str,
-    /// Orientation contexte (F15) — remplace le format par défaut.
+    /// Context orientation (F15) — replaces the default format.
     context_intro: &'static str,
 }
 
@@ -80,9 +80,9 @@ const EN_PROMPTS: Prompts = Prompts {
     context_intro: "Summarize the transcription following strictly these instructions:\n\n",
 };
 
-/// Règles de fin du prompt — la **langue de sortie** du résumé (F20).
-/// `auto` (et code inconnu) : le résumé reste dans la langue de la
-/// transcription ; `fr` / `en` : le résumé est produit dans cette langue.
+/// Prompt end rules — the **output language** of the summary (F20).
+/// `auto` (and unknown codes): the summary stays in the language of the
+/// transcription; `fr` / `en`: the summary is produced in that language.
 fn rules(language: &str) -> &'static str {
     match language {
         "fr" => "Règles : produis le résumé en français, n'invente rien ; si tu doutes, dis-le explicitement. Produis directement le résumé, sans préambule ni reformulation des règles.",
@@ -91,23 +91,23 @@ fn rules(language: &str) -> &'static str {
     }
 }
 
-/// Prompt de résumé — docs/architecture.md §5.1 — avec contexte de prompt
-/// utilisateur (F15) et langue cible (F20).
+/// Summary prompt — docs/architecture.md §5.1 — with user prompt
+/// context (F15) and target language (F20).
 ///
-/// - `context` vide : format « rencontre » par défaut (Synthèse / Points
-///   clés / Décisions / Actions à venir).
-/// - `context` non vide : le contexte **oriente le résumé** — il *remplace*
-///   le format par défaut et devient l'instruction de synthèse (ex. « résume
-///   en 10 phrases »). La transcription reste fidèle ; seul le résumé est
-///   dirigé, jamais la transcription.
-/// - `language` : auto / fr / en — pilote les instructions, les sections et
-///   la langue de sortie (F20).
+/// - `context` empty: default "meeting" format (Summary / Key points /
+///   Decisions / Upcoming actions).
+/// - `context` non-empty: the context **orients the summary** — it
+///   *replaces* the default format and becomes the synthesis instruction
+///   (e.g. "summarize in 10 sentences"). The transcription stays faithful;
+///   only the summary is directed, never the transcription.
+/// - `language`: auto / fr / en — drives the instructions, the sections
+///   and the output language (F20).
 pub fn build_prompt(transcription: &Transcription, context: &str, language: &str) -> String {
     let p: &'static Prompts = if language == "en" { &EN_PROMPTS } else { &FR_PROMPTS };
     let mut s = String::new();
-    // F9 : si la diarisation a tourné, la transcription passe **avec les
-    // intervenants** (segment par segment) — qui a dit quoi (décisions et
-    // actions à venir attribuées) ; sinon le texte intégral, comme avant.
+    // F9: if the diarization has run, the transcription goes **with the
+    // speakers** (segment by segment) — who said what (attributed
+    // decisions and upcoming actions); otherwise the full text, as before.
     if has_speakers(transcription) {
         s.push_str(p.speakers_intro);
         for seg in &transcription.segments {
@@ -144,23 +144,23 @@ pub fn build_prompt(transcription: &Transcription, context: &str, language: &str
     s
 }
 
-/// F9 : la transcription porte des intervenants (diarisation) — le prompt
-/// doit alors les transmettre segment par segment.
+/// F9: the transcription carries speakers (diarization) — the prompt
+/// must then pass them on, segment by segment.
 fn has_speakers(t: &Transcription) -> bool {
     t.segments.iter().any(|s| s.speaker.is_some())
 }
 
-/// Horodatage compact `m:ss` (secondes tronquées) pour le prompt.
+/// Compact timestamp `m:ss` (truncated seconds) for the prompt.
 fn fmt_ts(t: f64) -> String {
     let t = t.max(0.0) as u64;
     format!("{}:{:02}", t / 60, t % 60)
 }
 
-/// Dictionnaire de mots de liaison FR/EN (heuristic de détection de boucle).
+/// FR/EN function-word dictionary (loop-detection heuristic).
 ///
-/// Le token est un run alphanumérique (les apostrophes/ponctuations coupent) ;
-/// on retire ce qui reste de « bruit » pour ne comparer que le *contenu*
-/// (les faits), pas la grammaire.
+/// A token is an alphanumeric run (apostrophes/punctuation cut it);
+/// the leftover "noise" is stripped so that only the *content*
+/// (the facts) is compared, not the grammar.
 fn stop_words() -> std::collections::HashSet<&'static str> {
     [
         "le", "la", "les", "l", "d", "de", "des", "du", "un", "une", "et", "ou",
@@ -193,8 +193,8 @@ fn stop_words() -> std::collections::HashSet<&'static str> {
     .collect()
 }
 
-/// Mots de contenu d'un fragment : runs alphanumériques (≥ 2), minuscules,
-/// mots de liaison retirés. Alimente la détection de boucle (paraphrase).
+/// Content words of a fragment: alphanumeric runs (≥ 2), lowercased,
+/// function words removed. Feeds loop (paraphrase) detection.
 fn content_words(s: &str) -> std::collections::HashSet<String> {
     let stop = stop_words();
     let mut set = std::collections::HashSet::new();
@@ -218,7 +218,7 @@ fn content_words(s: &str) -> std::collections::HashSet<String> {
     set
 }
 
-/// Similarité de Jaccard (|∩| / |∪|) entre deux ensembles de mots.
+/// Jaccard similarity (|∩| / |∪|) between two word sets.
 fn jaccard(a: &std::collections::HashSet<String>, b: &std::collections::HashSet<String>) -> f64 {
     if a.is_empty() || b.is_empty() {
         return 0.0;
@@ -228,8 +228,8 @@ fn jaccard(a: &std::collections::HashSet<String>, b: &std::collections::HashSet<
     inter / union
 }
 
-/// Découpe un texte en paragraphes (blocs de lignes non vides, séparés par
-/// ≥ 1 ligne vide) — la structure que prend le résumé quand il dégénère.
+/// Splits a text into paragraphs (non-empty line blocks, separated by
+/// ≥ 1 empty line) — the structure the summary takes when it degenerates.
 fn paragraphs(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut cur: Vec<String> = Vec::new();
@@ -249,28 +249,29 @@ fn paragraphs(text: &str) -> Vec<String> {
     out
 }
 
-/// Coupe une **boucle de répétition** du modèle (le résumé re-récité, en le
-/// *paraphrasant*, jusqu'à `max_tokens` sans EOS).
+/// Cuts a **repetition loop** from the model (the summary re-narrated,
+/// *paraphrasing*, up to `max_tokens` without EOS).
 ///
-/// Même avec le chat template (appliqué côté shim C, cf. `engine.rs`),
-/// sur certaines entrées le modèle re-synthétise le même contenu au lieu
-/// d'émettre l'EOS. La pénalité de
-/// répétition du sampling (cf. `engine.rs` / shim C) est *tokenique* : elle
-/// casse une boucle de répétition *mot à mot*, pas une boucle **paraphrasée**
-/// (les tokens diffèrent à chaque cycle). On détecte donc la boucle **après**
-/// génération, sur la structure du texte : le résumé dégénéré se dépose en
-/// paragraphes (lignes vides) qui **re-restatent la même scène** (les faits —
-/// produits, montants, personnes).
+/// Even with the chat template (applied on the C shim side, see
+/// `engine.rs`), on some inputs the model re-synthesizes the same content
+/// instead of emitting the EOS. The
+/// repetition penalty of the sampling (see `engine.rs` / C shim) is
+/// *token-wise*: it breaks a *word-for-word* repetition loop, not a
+/// **paraphrased** loop (the tokens differ each cycle). The loop is
+/// therefore detected **after** generation, on the text structure: the
+/// degenerated summary lays down paragraphs (empty lines) that **re-state
+/// the same scene** (the facts — products, amounts, people).
 ///
-/// Signal : un paragraphe « paraphrase » un antérieur si leur similarité de
-/// *mots de contenu* (Jaccard, mots de liaison retirés) est ≥ 0.4 — une
-/// reformulation d'une même scène se reconnaise malgré la paraphrase, alors
-/// que des sections distinctes d'un résumé sain (Synthèse / Points clés / …)
-/// ne se ressemblent pas. On ne tronque que si la répétition est **soutenue**
-/// (≥ 2 paragraphes qui paraphrasent, et ≥ la moitié de l'ensemble) : c'est ce
-/// qui distingue une boucle d'un résumé multi-sections honnête. La coupe est
-/// posée au 1er paragraphe qui paraphrase — le préfixe conservé est le résumé
-/// propre. Ne se déclenche qu'à ≥ 3 paragraphes. Retourne le texte intact sinon.
+/// Signal: a paragraph "paraphrases" an earlier one if their *content
+/// words* similarity (Jaccard, function words removed) is ≥ 0.4 — a
+/// restatement of the same scene is recognizable despite the paraphrase,
+/// while distinct sections of a healthy summary (Summary / Key points / …)
+/// do not resemble each other. Truncation only fires if the repetition is
+/// **sustained** (≥ 2 paraphrasing paragraphs, and ≥ half the whole): that
+/// is what distinguishes a loop from an honest multi-section summary. The
+/// cut is placed at the 1st paraphrasing paragraph — the kept prefix is the
+/// proper summary. Does not trigger below 3 paragraphs. Returns the text
+/// intact otherwise.
 fn truncate_repetition(text: &str) -> String {
     let paras = paragraphs(text);
     let n = paras.len();
@@ -282,7 +283,7 @@ fn truncate_repetition(text: &str) -> String {
     let mut first_dup_at = None;
     for j in 1..n {
         if sigs[j].len() < 10 {
-            continue; // paragraphe trop court pour être un résumé.
+            continue; // paragraph too short to be a summary.
         }
         let best = (0..j).fold(0.0f64, |m, i| m.max(jaccard(&sigs[i], &sigs[j])));
         if best >= 0.4 {
@@ -300,7 +301,7 @@ fn truncate_repetition(text: &str) -> String {
     text.to_string()
 }
 
-/// Binaire `tldl-llm` : à côté de l'exécutable courant, ou `TLDL_LLM_BIN`.
+/// `tldl-llm` binary: next to the current executable, or `TLDL_LLM_BIN`.
 pub fn llm_bin() -> PathBuf {
     if let Ok(p) = std::env::var("TLDL_LLM_BIN") {
         if !p.trim().is_empty() {
@@ -314,14 +315,14 @@ pub fn llm_bin() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(name))
 }
 
-/// Produit le résumé Markdown d'une transcription.
+/// Produces the Markdown summary of a transcription.
 ///
-/// - `context` : contexte de prompt utilisateur (F15), vide = défaut.
-/// - `cfg.provider` : F17 — `Some` = provider distant (OpenAI-compatible),
-///   `None` = LLM local (llama.cpp).
-/// - `n_gpu_layers` : offload GPU (F10) ; `-1` = GPU, `0` = CPU (local seul).
-/// - `language` : auto / fr / en — pilote le prompt de résumé (F20).
-/// - `progress` : (tokens produits, max tokens).
+/// - `context`: user prompt context (F15), empty = default.
+/// - `cfg.provider`: F17 — `Some` = remote provider (OpenAI-compatible),
+///   `None` = local LLM (llama.cpp).
+/// - `n_gpu_layers`: GPU offload (F10); `-1` = GPU, `0` = CPU (local only).
+/// - `language`: auto / fr / en — drives the summary prompt (F20).
+/// - `progress`: (tokens produced, max tokens).
 pub fn summarize(
     transcription: &Transcription,
     cfg: &LlmConfig,
@@ -332,8 +333,8 @@ pub fn summarize(
 ) -> Result<String, String> {
     let prompt = build_prompt(transcription, context, language);
     let text = match &cfg.provider {
-        // F17 : provider distant — le prompt sort de la machine (opt-in,
-        // « à ses risques »).
+        // F17: remote provider — the prompt leaves the machine (opt-in,
+        // "at your own risk").
         Some(p) => summarize_remote(
             p,
             &prompt,
@@ -341,7 +342,7 @@ pub fn summarize(
             cfg.max_tokens,
             progress,
         ),
-        // LLM local (llama.cpp) — valeur par défaut (100 % local).
+        // Local LLM (llama.cpp) — default value (100% local).
         None => summarize_local(
             &cfg.model,
             &prompt,
@@ -351,14 +352,14 @@ pub fn summarize(
             progress,
         ),
     }?;
-    // Boucle de répétition du modèle (paraphrase du même résumé, sans EOS) :
-    // on tronque à la 1re occurrence — le 1er paragraphe est le résumé
-    // propre. S'applique aussi à la sortie du provider distant.
+    // Model repetition loop (paraphrase of the same summary, without EOS):
+    // truncate at the 1st occurrence — the 1st paragraph is the proper
+    // summary. Also applies to the remote provider output.
     Ok(truncate_repetition(&text))
 }
 
-/// Résumé **local** (llama.cpp) : le binaire dédié `tldl-llm` charge le GGUF
-/// et produit le Markdown. `model` = id du catalogue (fichier `models/`).
+/// **Local** summary (llama.cpp): the dedicated binary `tldl-llm` loads the
+/// GGUF and produces the Markdown. `model` = catalog id (file `models/`).
 fn summarize_local(
     model: &str,
     prompt: &str,
@@ -376,7 +377,7 @@ fn summarize_local(
         ));
     }
 
-    // Le prompt peut être long : il passe par un fichier, pas par argv.
+    // The prompt can be long: it goes through a file, not argv.
     let id = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -408,8 +409,8 @@ fn summarize_local(
     let mut stdout = child.stdout.take().expect("stdout pipé");
     let stderr = child.stderr.take().expect("stderr pipé");
 
-    // Progression : un thread draine le stderr du processus enfant
-    // (1 ligne/token) et relaie vers `progress`.
+    // Progress: a thread drains the child process stderr
+    // (1 line/token) and relays to `progress`.
     let (tx, rx) = mpsc::channel::<(u32, u32)>();
     let err_thread = std::thread::spawn(move || {
         let mut lines: Vec<String> = Vec::new();
@@ -434,17 +435,17 @@ fn summarize_local(
         lines
     });
 
-    // Le status arrive quand le processus sort ; le stdout se lit ensuite
-    // (pipe à EOF, lecteur unique).
+    // The status arrives when the process exits; stdout is read after
+    // (pipe at EOF, single reader).
     let (res_tx, res_rx) = mpsc::channel::<Result<std::process::ExitStatus, String>>();
-    // Le status passe par le canal — pas besoin de `join` du thread.
+    // The status goes through the channel — no need to `join` the thread.
     let _worker = std::thread::spawn(move || {
         let r = child.wait().map_err(|e| e.to_string());
         let _ = res_tx.send(r);
     });
 
-    // Boucle de polling (même schéma qu'`asr::transcribe`) : relai de la
-    // progression + attente du status.
+    // Polling loop (same scheme as `asr::transcribe`): progress relay +
+    // wait for the status.
     let status = loop {
         match rx.try_recv() {
             Ok((n, max)) => progress(n, max),
@@ -467,8 +468,8 @@ fn summarize_local(
         Err(e) => return Err(e),
     };
 
-    // Le thread ne peut que lire des pipes : pas de panique attendu, mais
-    // on garde la main (join() -> Result).
+    // The thread can only read pipes: no panic expected, but
+    // we keep control (join() -> Result).
     let err_lines: Vec<String> = err_thread.join().unwrap_or_default();
     let _ = std::fs::remove_file(&prompt_file);
 
@@ -493,15 +494,15 @@ fn summarize_local(
     Ok(text)
 }
 
-/// F17 : résumé via **provider distant** (OpenAI-compatible).
+/// F17: summary via **remote provider** (OpenAI-compatible).
 ///
-/// `POST {base_url}/chat/completions` avec le prompt en message unique
-/// (`role: user`) — la forme commune à Ollama (`/v1`), llama-server, vLLM,
-/// LM Studio et la plupart des API web. Pas de streaming en v1 : la
-/// progression saute de 0 à `max_tokens` (le provider ne débite pas token
-/// par token). Le **même** prompt que le LLM local (`build_prompt`) — le
-/// format « rencontre » / le contexte F15 et les intervenants F9 sont
-/// transmis tels quels.
+/// `POST {base_url}/chat/completions` with the prompt as a single message
+/// (`role: user`) — the common shape for Ollama (`/v1`), llama-server,
+/// vLLM, LM Studio and most web APIs. No streaming in v1: the
+/// progress jumps from 0 to `max_tokens` (the provider does not debit
+/// token by token). The **same** prompt as the local LLM (`build_prompt`)
+/// — the "meeting" format / F15 context and F9 speakers are
+/// passed through as-is.
 fn summarize_remote(
     provider: &crate::config::LlmProvider,
     prompt: &str,
@@ -545,8 +546,9 @@ fn summarize_remote(
     }
     let v: serde_json::Value =
         serde_json::from_str(&raw).map_err(|e| format!("provider LLM : réponse illisible ({e})"))?;
-    // `as_str` (pas `to_string`, qui rendrait la forme JSON *avec guillemets*) ;
-    // `content: null` (ex. réponse outil d'un provider) = résumé vide.
+    // `as_str` (not `to_string`, which would render the JSON form *with
+    // quotes*); `content: null` (e.g. tool response from a provider) =
+    // empty summary.
     let content = match v["choices"][0]["message"]["content"].as_str() {
         Some(c) => c,
         None => {
@@ -573,7 +575,7 @@ mod tests {
         }
     }
 
-    // F15 : contexte vide = format « rencontre » par défaut.
+    // F15: empty context = default "meeting" format.
     #[test]
     fn default_context_uses_structured_format() {
         let p = build_prompt(&tr(), "", "auto");
@@ -581,12 +583,12 @@ mod tests {
         assert!(p.contains("## Points clés"));
         assert!(p.contains("## Décisions"));
         assert!(p.contains("## Actions à venir"));
-        // Pas d'orientation (aucun contexte fourni).
+        // No orientation (no context provided).
         assert!(!p.contains("suivant strictement ces instructions"));
     }
 
-    // F9 : la transcription AVEC intervenants passe dans le prompt, segment
-    // par segment — le LLM sait qui a dit quoi (attributions).
+    // F9: the transcription WITH speakers goes into the prompt, segment
+    // by segment — the LLM knows who said what (attributions).
     #[test]
     fn speakers_reach_the_prompt() {
         let mut t = tr();
@@ -608,14 +610,14 @@ mod tests {
         assert!(p.contains("Intervenante 1: Bonjour, on s'arrange."));
         assert!(p.contains("Intervenante 2: Parfait."));
         assert!(p.contains("[0:00–0:12]"));
-        // Le format « rencontre » reste dirigé (le contexte n'est pas modifié).
+        // The "meeting" format stays directed (the context is not modified).
         assert!(p.contains("## Synthèse"));
-        // Le texte intégral brut n'est pas utilisé quand les intervenants le sont.
+        // The raw full text is not used when the speakers are used.
         assert!(!p.contains("transcription horodatée d'une rencontre"));
     }
 
-    // F9 : sans diarisation (pas de `speaker`), le prompt reste le texte
-    // intégral — aucun « Intervenante » ne s'invente.
+    // F9: without diarization (no `speaker`), the prompt stays the full
+    // text — no "Intervenante" is invented.
     #[test]
     fn no_speakers_keeps_plain_text() {
         let p = build_prompt(&tr(), "", "auto");
@@ -623,23 +625,24 @@ mod tests {
         assert!(p.contains("transcription horodatée d'une rencontre"));
     }
 
-    // F15 : un contexte ORIENTE le résumé — il remplace le format par défaut.
+    // F15: a context ORIENTS the summary — it replaces the default format.
     #[test]
     fn context_orients_the_summary() {
         let p = build_prompt(&tr(), "Résume en 10 phrases maximum.", "auto");
-        // L'instruction de l'utilisateur est présente…
+        // The user's instruction is present…
         assert!(p.contains("Résume en 10 phrases maximum."));
         assert!(p.contains("suivant strictement ces instructions"));
-        // …et le format structuré par défaut est *retiré* (le contexte prévaut).
+        // …and the default structured format is *removed* (the context
+        // prevails).
         assert!(!p.contains("## Synthèse"));
         assert!(!p.contains("## Points clés"));
         assert!(!p.contains("## Décisions"));
         assert!(!p.contains("## Actions à venir"));
-        // La transcription reste bien dans le prompt (jamais modifiée).
+        // The transcription is well in the prompt (never modified).
         assert!(p.contains("On a discuté du planning et de la suite."));
     }
 
-    // F20 : `fr` — prompt FR, résumé en français.
+    // F20: `fr` — FR prompt, summary in French.
     #[test]
     fn language_fr_is_french_prompt() {
         let p = build_prompt(&tr(), "", "fr");
@@ -648,8 +651,8 @@ mod tests {
         assert!(!p.contains("## Summary"));
     }
 
-    // F20 : `en` — prompt **entièrement** EN (pas de mélange FR/EN), résumé en
-    // anglais.
+    // F20: `en` — prompt **fully** EN (no FR/EN mix), summary in
+    // English.
     #[test]
     fn language_en_is_english_prompt() {
         let p = build_prompt(&tr(), "", "en");
@@ -662,8 +665,8 @@ mod tests {
         assert!(!p.contains("Règles"));
     }
 
-    // F20 : `auto` (et code inconnu) — comportement d'origine : prompt FR,
-    // résumé dans la langue de la transcription.
+    // F20: `auto` (and unknown codes) — original behavior: FR prompt,
+    // summary in the language of the transcription.
     #[test]
     fn language_auto_keeps_transcription_language_rule() {
         for lang in ["auto", ""] {
@@ -673,7 +676,7 @@ mod tests {
         }
     }
 
-    // F20 : contexte (F15) + `en` — l'orientation est en EN aussi.
+    // F20: context (F15) + `en` — the orientation is EN too.
     #[test]
     fn language_en_with_context() {
         let p = build_prompt(&tr(), "Summarize in at most 10 sentences.", "en");
@@ -682,10 +685,10 @@ mod tests {
         assert!(!p.contains("## Summary"));
     }
 
-    // Boucle de répétition (cas réel « résumé en 10 phrases ») : le modèle
-    // re-récite le même résumé — à l'identique (tokens) ou *paraphrasé* —
-    // jusqu'à `max_tokens` sans EOS. On tronque au 1er bloc, toujours le
-    // résumé propre.
+    // Repetition loop (real "summary in 10 sentences" case): the model
+    // re-narrates the same summary — verbatim (tokens) or *paraphrased* —
+    // up to `max_tokens` without EOS. Truncate at the 1st block, always
+    // the proper summary.
     const BLOCK_A: &str = "Un homme demande à commander des produits dans un \
                            établissement. Il commande trois croissants au beurre, un \
                            pain au raisin et un pain au chocolat. Il souhaite également \
@@ -693,12 +696,12 @@ mod tests {
                            est pour six personnes et lui facture 25,50 euros. L'homme \
                            remercie le serveur et part.";
     const BLOCK_A2: &str = "Un homme entre dans un établissement et commande trois \
-                            croissants au beurre, un pain au raisin et un pain au \
-                            chocolat. Il souhaite également une tarte aux fraises. Le \
-                            serveur lui facture 25,50 euros pour six personnes. L'homme \
-                            remercie le serveur et part.";
+                             croissants au beurre, un pain au raisin et un pain au \
+                             chocolat. Il souhaite également une tarte aux fraises. Le \
+                             serveur lui facture 25,50 euros pour six personnes. L'homme \
+                             remercie le serveur et part.";
 
-    // Boucle pure (bloc identique re-récité) : un seul bloc doit rester.
+    // Pure loop (identical block re-narrated): one block must remain.
     #[test]
     fn cuts_pure_repetition_loop() {
         let looped = format!("{} \n\n{} \n\n{}", BLOCK_A, BLOCK_A, BLOCK_A);
@@ -708,8 +711,8 @@ mod tests {
         assert!(out.contains("Un homme demande à commander"));
     }
 
-    // Boucle paraphrasée (bloc reformulé) : la similarité des *mots de
-    // contenu* doit la saisir malgré la paraphrase.
+    // Paraphrased loop (rephrased block): the *content
+    // words* similarity must catch it despite the paraphrase.
     #[test]
     fn cuts_paraphrase_repetition_loop() {
         let looped = format!("{} \n\n{} \n\n{} \n\n{} \n\n{}", BLOCK_A, BLOCK_A2, BLOCK_A, BLOCK_A2, BLOCK_A);
@@ -720,34 +723,35 @@ mod tests {
         assert!(!out.contains("Un homme entre dans"));
     }
 
-    // Boucle avec auto-commentaire (cas réel GPU du 19/11 : A B A B A…) :
-    // le 1er bloc est conservé, les reformulations jetées.
+    // Loop with self-comment (real GPU case 19/11: A B A B A…):
+    // the 1st block is kept, the restatements discarded.
     #[test]
     fn cuts_loop_with_self_comment() {
         let a = "Un homme achète des produits dans une boulangerie. Il demande trois \
-                croissants au beurre, un pain au raisin et un pain au chocolat. Il \
-                choisit ensuite une tarte aux fraises. Le montant total est de 25,50 \
-                euros pour six personnes. Il remercie la personne qui lui a servi. La \
-                conversation se termine par une bonne journée pour tous.";
+                 croissants au beurre, un pain au raisin et un pain au chocolat. Il \
+                 choisit ensuite une tarte aux fraises. Le montant total est de 25,50 \
+                 euros pour six personnes. Il remercie la personne qui lui a servi. La \
+                 conversation se termine par une bonne journée pour tous.";
         let b = "Il y a eu une légère inexactitude dans le résumé initial. L'homme a \
-                 demandé un pain au chocolat, non un pain aux noisettes. Le reste est \
-                 correct.";
+                  demandé un pain au chocolat, non un pain aux noisettes. Le reste est \
+                  correct.";
         let a2 = "Le client demande trois croissants au beurre, un pain au raisin, un \
-                  pain au chocolat et une tarte aux fraises pour six personnes. Il paie \
-                  25,50 euros et quitte le boulanger.";
+                   pain au chocolat et une tarte aux fraises pour six personnes. Il paie \
+                   25,50 euros et quitte le boulanger.";
         let a3 = "Le client achète trois croissants au beurre, un pain au raisin, un \
-                  pain au chocolat et une tarte aux fraises pour six personnes. Il paie \
-                  25,50 euros et quitte le boulanger.";
+                   pain au chocolat et une tarte aux fraises pour six personnes. Il paie \
+                   25,50 euros et quitte le boulanger.";
         let looped = format!("{} \n\n{} \n\n{} \n\n{} \n\n{}", a, b, a2, b, a3);
         let out = truncate_repetition(&looped);
-        // Le 1er bloc (A) est intact ; les reformulations (a2, a3) sont jetées.
+        // The 1st block (A) is intact; the restatements (a2, a3) are
+        // discarded.
         assert!(out.contains("Un homme achète des produits"));
         assert!(!out.contains("Le client demande"));
         assert!(!out.contains("Le client achète"));
     }
 
-    // Un résumé *sain* multi-paragraphes (sections distinctes) n'est pas
-    // touché : pas de répétition soutenue.
+    // A *healthy* multi-paragraph summary (distinct sections) is not
+    // touched: no sustained repetition.
     #[test]
     fn leaves_healthy_multisection_summary() {
         let text = "L'équipe a planifié le déploiement du nouveau service pour la fin du \
@@ -761,7 +765,7 @@ mod tests {
         assert_eq!(out, text, "le résumé sain ne doit pas être modifié");
     }
 
-    // Un résumé court (1-2 paragraphes) n'est jamais modifié.
+    // A short summary (1-2 paragraphs) is never modified.
     #[test]
     fn leaves_short_summary() {
         let one = "Résumé court d'une rencontre simple, sans rien à signaler.";

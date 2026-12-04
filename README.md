@@ -1,27 +1,27 @@
 # TL;DL — tldl-summaries
 
-Synthèse locale d'audio/vidéo : import d'un fichier → **transcription**
-(whisper.cpp) + **résumé structuré** (llama.cpp), 100 % hors ligne.
+Local audio/video summarization: file import → **transcription**
+(whisper.cpp) + **structured summary** (llama.cpp), 100 % offline.
 
-## Présentation
+## Overview
 
 ![tldl](./docs/img/tldl-start.png)
 
-Résultat d'une transcription
+Result of a transcription
 
 ![tldl](./docs/img/tldl-transcription.png)
 
-Résultat d'un résumé pour le contexte attendu
+Result of a summary for the expected context
 
 ![tldl](./docs/img/tldl-summary.png)
 
 ![tldl](./docs/img/tldl-summary-2.png)
 
-Historique de vos transcriptions
+History of your transcriptions
 
 ![tldl](./docs/img/tldl-history.png)
 
-Création de contextes personnalisés pour vos résumés
+Creating custom contexts for your summaries
 
 ![tldl](./docs/img/tldl-context.png)
 
@@ -33,73 +33,67 @@ Configuration
 
 ![tldl](./docs/img/tldl-config-3.png)
 
-![tldl](./docs/img/tldl-config-4.png)
-
-![tldl](./docs/img/tldl-config-5.png)
-
-![tldl](./docs/img/tldl-config-6.png)
-
-👉 Référence du projet : [docs/](docs/) — architecture, features, modèles.
+👉 Project reference: [docs/](docs/) — architecture, features, models.
 
 ## Stack
 
-- Coquille : **Tauri 2** (Rust) + **React / TypeScript** (Vite)
-- ASR : whisper.cpp v1.9.5 (vendu, build CMake + shim C)
-- LLM : llama.cpp b10884 — binaire dédié `tldl-llm` (GGUF, Q4_K_M)
-- Média : FFmpeg (sonde + conversion WAV 16 kHz mono), **embarqué**
-- Diarisation (F9) : **ONNX Runtime** (chargé au runtime, `load-dynamic`)
-  + frontend fbank Wespeaker + **clustering en Rust** — séparation des
-  intervenants 100 % locale (ADR-008)
-- Stockage : SQLite (rusqlite, bundled)
+- Shell: **Tauri 2** (Rust) + **React / TypeScript** (Vite)
+- ASR: whisper.cpp v1.9.5 (vendored, CMake build + C shim)
+- LLM: llama.cpp b10884 — dedicated `tldl-llm` binary (GGUF, Q4_K_M)
+- Media: FFmpeg (probe + WAV 16 kHz mono conversion), **bundled**
+- Diarization (F9): **ONNX Runtime** (loaded at runtime, `load-dynamic`)
+  + Wespeaker fBank frontend + **clustering in Rust** — 100 % local
+  speaker separation (ADR-008)
+- Storage: SQLite (rusqlite, bundled)
 
-## Prérequis dev
+## Dev prerequisites
 
-- **Rust** (MSVC build tools sous Windows) — à installer : `winget install Rust`
+- **Rust** (MSVC build tools on Windows) — to install: `winget install Rust`
 - **Node 20+**
-- Windows : **WebView2** (préinstallé sur Win 11)
-- **Aucun FFmpeg à installer** : les binaires sont embarqués dans le repo
-  (`assets/ffmpeg/<cible>/`) et localisés automatiquement (bundle + dev) —
-  `TLDL_FFMPEG_DIR` n'est qu'une override E2E/tests
+- Windows: **WebView2** (preinstalled on Win 11)
+- **No FFmpeg to install**: the binaries are bundled in the repo
+  (`assets/ffmpeg/<target>/`) and located automatically (bundle + dev) —
+  `TLDL_FFMPEG_DIR` is only an override for E2E/tests
 
-## Lancer (dev)
+## Run (dev)
 
 ```
 npm install
 npm run tauri dev
 ```
 
-Le premier `tauri dev` compile le crate Rust (long la 1ʳᵉ fois).
+The first `tauri dev` compiles the Rust crate (long the 1st time).
 
-Build GPU (CUDA sous Windows) : `npm run dev:gpu` — wrapper qui pose
-`TLDL_GPU=cuda` + `CUDA_PATH` et met `bin\x64` CUDA sur le PATH runtime
-(cible MSVC exigée ; cf. docs/architecture.md §10.1).
+GPU build (CUDA on Windows): `npm run dev:gpu` — wrapper that sets
+`TLDL_GPU=cuda` + `CUDA_PATH` and puts the CUDA `bin\x64` on the runtime
+PATH (MSVC target required; see docs/architecture.md §10.1).
 
-## Construire (prod)
+## Build (prod)
 
 ```
 npm run tauri build
 ```
 
-## État
+## Status
 
-Post-MVP : MVP (F1 → F6 + F11) fait, puis F1/F10/F13/F14/F15/F16/F19
-**validés dans l'app** (cf. [docs/README.md](docs/README.md)).
+Post-MVP: MVP (F1 → F6 + F11) done, then F1/F10/F13/F14/F15/F16/F19
+**validated in the app** (see [docs/README.md](docs/README.md)).
 
-- **ASR** : whisper.cpp v1.9.5 branché (build CMake + shim C, GPU via
+- **ASR**: whisper.cpp v1.9.5 integrated (CMake build + C shim, GPU via
   `TLDL_GPU`)
-- **LLM** : llama.cpp b10884 branché — binaire dédié `tldl-llm`, résumé
-  Markdown
-- **FFmpeg** : embarqué (`assets/ffmpeg/<cible>/`), localisé
-  automatiquement — ni PATH, ni variable d'environnement requis
-- **Diarisation** (F9) : ONNX Runtime au runtime (prébuilds
-  `assets/onnxruntime/<cible>/`, pattern FFmpeg), modèle Wespeaker
-  ECAPA-TDNN (F11 opt-in), clustering en Rust — séparation des
-  intervenants, dégradation gracie si modèle/ORT absent
-- **Modèles** : catalogue local + téléchargement Hugging Face opt-in (F11)
-- **GPU** (F10) : build CUDA/Metal/Vulkan via `TLDL_GPU` (défaut CPU),
-  détection des devices, bascule CPU si GPU absent
-- **Multilingue** (F20) : interface FR/EN + langue du résumé — un seul
-  champ `config.language` (auto / fr / en) pilote l'interface, le bias
-  ASR et le prompt de résumé (auto → interface FR par défaut)
+- **LLM**: llama.cpp b10884 integrated — dedicated `tldl-llm` binary,
+  Markdown summary
+- **FFmpeg**: bundled (`assets/ffmpeg/<target>/`), located
+  automatically — no PATH or environment variable required
+- **Diarization** (F9): ONNX Runtime at runtime (prebuilds
+  `assets/onnxruntime/<target>/`, FFmpeg pattern), Wespeaker
+  ECAPA-TDNN model (F11 opt-in), clustering in Rust — speaker
+  separation, graceful degradation if model/ORT missing
+- **Models**: local catalog + opt-in Hugging Face download (F11)
+- **GPU** (F10): CUDA/Metal/Vulkan build via `TLDL_GPU` (default CPU),
+  device detection, CPU fallback if GPU absent
+- **Multilingual** (F20): FR/EN interface + summary language — a single
+  `config.language` field (auto / fr / en) drives the interface, the ASR
+  bias and the summary prompt (auto → FR interface by default)
 
-Voir [docs/features.md](docs/features.md) pour l'état par feature.
+See [docs/features.md](docs/features.md) for per-feature status.

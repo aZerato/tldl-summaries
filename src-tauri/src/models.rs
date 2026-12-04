@@ -1,6 +1,6 @@
-//! Catalogue des modèles (GGUF) et répertoire local des modèles.
+//! Model (GGUF) catalog and local model directory.
 //!
-//! Référentiel : docs/models.md.
+//! Reference: docs/models.md.
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -14,7 +14,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 pub enum ModelKind {
     Asr,
     Llm,
-    /// F9 : modèle d'embeddings d'intervenants (ONNX, diarisation).
+    /// F9: speaker embedding model (ONNX, diarization).
     Diar,
 }
 
@@ -24,35 +24,35 @@ pub struct ModelInfo {
     pub id: String,
     pub kind: ModelKind,
     pub name: String,
-    /// Poids du fichier GGUF, en Mo (estimation)
+    /// GGUF file weight, in MB (estimation)
     pub size_mb: u32,
-    /// Quantification ("f16", "Q4_K_M", ...)
+    /// Quantization ("f16", "Q4_K_M", ...)
     pub quant: String,
-    /// RAM/VRAM estimée, en Go
+    /// Estimated RAM/VRAM, in GB
     pub ram_gb: f32,
-    /// Par défaut du profil « équilibré » (docs/models.md)
+    /// Default of the "balanced" profile (docs/models.md)
     pub is_default: bool,
-    /// Modèle déjà présent dans models/
+    /// Model already present in models/
     pub available: bool,
-    /// URL de téléchargement (Hugging Face) — F11, opt-in.
-    /// Pas envoyée au frontend (`skip`) : l'UI n'a que l'état `available`.
+    /// Download URL (Hugging Face) — F11, opt-in.
+    /// Not sent to the frontend (`skip`): the UI only has the `available` state.
     #[serde(skip)]
     pub source: Option<String>,
 }
 
-/// Progression d'un téléchargement de modèle — émise à l'événement
-/// `model-download-progress` (F11).
+/// Progress of a model download — emitted on the
+/// `model-download-progress` event (F11).
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DownloadProgress {
     pub id: String,
-    /// Octets reçus.
+    /// Bytes received.
     pub received: u64,
-    /// Taille totale (0 si inconnue — pas de `Content-Length`).
+    /// Total size (0 if unknown — no `Content-Length`).
     pub total: u64,
 }
 
-/// Tokens d'annulation des téléchargements en cours (clé = id du modèle).
+/// Cancellation tokens of ongoing downloads (key = model id).
 static CANCELLERS: LazyLock<Mutex<HashMap<String, Arc<AtomicBool>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
@@ -70,8 +70,8 @@ pub fn deregister_canceller(id: &str) {
     CANCELLERS.lock().unwrap().remove(id);
 }
 
-/// Demande d'annulation d'un téléchargement en cours (F11).
-/// Retourne `true` s'il y avait un téléchargement à annuler.
+/// Cancel an ongoing download (F11).
+/// Returns `true` if there was a download to cancel.
 pub fn cancel_download(id: &str) -> bool {
     let map = CANCELLERS.lock().unwrap();
     match map.get(id) {
@@ -83,21 +83,21 @@ pub fn cancel_download(id: &str) -> bool {
     }
 }
 
-/// Répertoire de données de l'app (%LOCALAPPDATA% / ~/.local/share /
-/// ~/Library/Application Support), sous-dossier `app.tldl.summaries`.
+/// App data directory (%LOCALAPPDATA% / ~/.local/share /
+/// ~/Library/Application Support), subfolder `app.tldl.summaries`.
 pub fn app_data_dir() -> PathBuf {
     dirs::data_local_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("app.tldl.summaries")
 }
 
-/// Dossier des modèles (hors du git).
+/// Model folder (outside git).
 pub fn models_dir() -> PathBuf {
     app_data_dir().join("models")
 }
 
-/// Chemin attendu d'un modèle (ASR : `.bin` whisper, LLM : `.gguf`,
-/// F9 diarisation : `.onnx` embeddings).
+/// Expected path of a model (ASR: whisper `.bin`, LLM: `.gguf`,
+/// F9 diarization: `.onnx` embeddings).
 pub fn model_path(kind: ModelKind, id: &str) -> PathBuf {
     let name = match kind {
         ModelKind::Asr => format!("whisper-{id}.bin"),
@@ -107,13 +107,13 @@ pub fn model_path(kind: ModelKind, id: &str) -> PathBuf {
     models_dir().join(name)
 }
 
-/// Catalogue statique — voir docs/models.md (les valeurs mesurées
-/// remplacent les estimations au fil des benchmarks, F12).
+/// Static catalog — see docs/models.md (measured values replace
+/// estimates as benchmarks progress, F12).
 ///
-/// Sources : ASR = `ggerganov/whisper.cpp` (f16) ; LLM = `ggml-org`
-/// (Gemma) + `bartowski` (Qwen / Llama), tous en Q4_K_M. Le dépôt manuel
-/// dans `models/` reste le chemin hors ligne (F11) : l'URL n'est que la
-/// commodité opt-in.
+/// Sources: ASR = `ggerganov/whisper.cpp` (f16); LLM = `ggml-org`
+/// (Gemma) + `bartowski` (Qwen / Llama), all Q4_K_M. The manual drop into
+/// `models/` remains the offline path (F11): the URL is only the opt-in
+/// convenience.
 pub fn catalog() -> Vec<ModelInfo> {
     vec![
         ModelInfo {
@@ -268,9 +268,9 @@ pub fn catalog() -> Vec<ModelInfo> {
                     .into(),
             ),
         },
-        // F9 : embeddings d'intervenants (ONNX) — Wespeaker ECAPA-TDNN,
-        // export `voxceleb_ECAPA512.onnx` (192-d), le seul format lu par le
-        // pipeline (pas le `.pt` PyTorch du repo). docs/models.md §7.
+        // F9: speaker embeddings (ONNX) — Wespeaker ECAPA-TDNN,
+        // export `voxceleb_ECAPA512.onnx` (192-d), the only format read by
+        // the pipeline (not the repo's PyTorch `.pt`). docs/models.md §7.
         ModelInfo {
             id: "wespeaker-ecapa-tdnn512".into(),
             kind: ModelKind::Diar,
@@ -288,7 +288,7 @@ pub fn catalog() -> Vec<ModelInfo> {
     ]
 }
 
-/// Catalogue + état local (modèle déjà téléchargé ou déposé à la main).
+/// Catalog + local state (model already downloaded or dropped by hand).
 pub fn status() -> Vec<ModelInfo> {
     catalog()
         .into_iter()
@@ -299,15 +299,15 @@ pub fn status() -> Vec<ModelInfo> {
         .collect()
 }
 
-/// Téléchargement d'un modèle (F11, opt-in) : source Hugging Face.
+/// Model download (F11, opt-in): Hugging Face source.
 ///
-/// Écriture dans `models/` via **fichier temporaire** (`.part`) +
-/// **renommage atomique** : un annulation/échec ne laisse jamais un modèle
-/// à moitié, et `status()` ne le déclare donc pas disponible.
+/// Write into `models/` via a **temporary file** (`.part`) +
+/// **atomic rename**: a cancel/failure never leaves a half model, and
+/// `status()` therefore does not declare it available.
 ///
-/// - `progress` reçoit (octets reçus, octets totaux) à chaque chunk.
-/// - L'annulation se fait via `cancel_download(id)` (le token est lu ici).
-/// - Retourne `Ok(())` si téléchargé **ou annulé** ; `Err` si échec réseau.
+/// - `progress` receives (bytes received, total bytes) on each chunk.
+/// - Cancellation goes through `cancel_download(id)` (the token is read here).
+/// - Returns `Ok(())` if downloaded **or cancelled**; `Err` on network failure.
 pub fn download(
     kind: ModelKind,
     id: &str,
@@ -373,13 +373,13 @@ pub fn download(
             }
         }
     }
-    // Fermeture explicite AVANT remove_file / rename : sous Windows le descripteur
-    // verrouille le fichier (pas de suppression/renommage sur fichier ouvert).
+    // Explicit close BEFORE remove_file / rename: under Windows the handle
+    // locks the file (no deletion/rename on an open file).
     drop(file);
     match out {
         Ok(()) if cancelled => {
             let _ = std::fs::remove_file(&tmp);
-            Ok(()) // annulation = pas une erreur pour l'UI
+            Ok(()) // cancellation = not an error for the UI
         }
         Ok(()) if received == 0 => {
             let _ = std::fs::remove_file(&tmp);
@@ -396,12 +396,12 @@ pub fn download(
     }
 }
 
-/// Suppression d'un modèle local (F11) : retire le fichier de `models/`.
+/// Delete a local model (F11): removes the file from `models/`.
 ///
-/// Refus si un téléchargement est en cours pour ce modèle (le `.part` est
-/// alors actif). Le modèle supprimé redevient « à télécharger » dans l'UI ;
-/// un modèle sélectionné dans la config provoque la dégradation gracie
-/// habituelle (F4).
+/// Refused if a download is in progress for this model (the `.part` is
+/// then active). The deleted model becomes "to download" again in the UI;
+/// a model selected in the config triggers the usual graceful
+/// degradation (F4).
 pub fn delete(kind: ModelKind, id: &str) -> Result<(), String> {
     if CANCELLERS.lock().unwrap().contains_key(id) {
         return Err(

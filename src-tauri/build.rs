@@ -1,27 +1,27 @@
-//! Build script : compile whisper.cpp (lib statiques `whisper` + `ggml` via CMake)
-//! et le shim C (`c/tldl_whisper_shim.c`), puis llama.cpp (b10884 : lib statique
-//! `llama` + ses archives `ggml*` via un wrapper CMake, et le shim
+//! Build script: compiles whisper.cpp (static libs `whisper` + `ggml` via CMake)
+//! and the C shim (`c/tldl_whisper_shim.c`), then llama.cpp (b10884: static
+//! lib `llama` + its `ggml*` archives via a CMake wrapper, and the shim
 //! `c/tldl_llama_shim.c`).
 //!
-//! Les directives de *lien* (quelles archives finissent dans quel binaire)
-//! ne sont PAS ici : un build script s'applique à tous les cibles du paquet,
-//! et les deux moteurs partagent le même namespace de symboles C `ggml_*` —
-//! l'app lie le ggml de whisper.cpp (`src/asr/mod.rs`), le binaire `tldl-llm`
-//! le ggml de llama.cpp (`src/tldl_llm_bin.rs`), chacun par `#[link]`.
+//! The *linking* directives (which archives end up in which binary)
+//! are NOT here: a build script applies to all targets of the package,
+//! and the two engines share the same C symbol namespace `ggml_*` —
+//! the app links whisper.cpp's ggml (`src/asr/mod.rs`), the `tldl-llm`
+//! binary links llama.cpp's ggml (`src/tldl_llm_bin.rs`), each via `#[link]`.
 //!
-//! Prérequis (voir docs/architecture.md §10) :
-//!   - CMake sur le PATH (ou `TLDL_CMAKE`),
-//!   - un toolchain C++ :
-//!     a) MSVC (Build Tools, workload « C++ »), ou
-//!     b) MinGW/WinLibs (GCC) — ex. winget `BrechtSanders.WinLibs.POSIX.MSVCRT`,
-//!        le binaire `g++.exe` du toolchain sur le PATH, ou `TLDL_MINGW_DIR`
-//!        pointant sur son dossier `bin`, ou
-//!     c) Apple (macOS, build sur le Mac — C2) : Xcode Command Line Tools
-//!        (`xcode-select --install`) — `/usr/bin/c++` (clang++) ; CMake via
+//! Prerequisites (see docs/architecture.md §10):
+//!   - CMake on the PATH (or `TLDL_CMAKE`),
+//!   - a C++ toolchain:
+//!     a) MSVC (Build Tools, "C++" workload), or
+//!     b) MinGW/WinLibs (GCC) — e.g. winget `BrechtSanders.WinLibs.POSIX.MSVCRT`,
+//!        the `g++.exe` binary of the toolchain on the PATH, or `TLDL_MINGW_DIR`
+//!        pointing at its `bin` folder, or
+//!     c) Apple (macOS, build on the Mac — C2): Xcode Command Line Tools
+//!        (`xcode-select --install`) — `/usr/bin/c++` (clang++); CMake via
 //!        `brew install cmake`.
 //!
-//! Rust : cible `x86_64-pc-windows-gnu` (toolchain `stable-x86_64-pc-windows-gnu`,
-//! `rustup override set` dans ce dossier) — ou `x86_64-pc-windows-msvc` si MSVC.
+//! Rust: target `x86_64-pc-windows-gnu` (toolchain `stable-x86_64-pc-windows-gnu`,
+//! `rustup override set` in this folder) — or `x86_64-pc-windows-msvc` if MSVC.
 
 use std::env;
 use std::path::Path;
@@ -29,19 +29,19 @@ use std::process::Command;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Toolchain {
-    /// MSVC : `cl.exe` sur le PATH (ou VS Build Tools en place).
+    /// MSVC: `cl.exe` on the PATH (or VS Build Tools in place).
     Msvc,
-    /// MinGW/WinLibs : le dossier `bin` du toolchain (gcc, g++, ninja…).
+    /// MinGW/WinLibs: the `bin` folder of the toolchain (gcc, g++, ninja…).
     Gnu,
-    /// Apple (macOS) : `c++` système (`/usr/bin/c++`, clang++) — Xcode
+    /// Apple (macOS): system `c++` (`/usr/bin/c++`, clang++) — Xcode
     /// Command Line Tools.
     Apple,
 }
 
-/// Gate de build du backend GPU (F10, C3 « GPU optionnel, CPU viable ») :
-/// variable `TLDL_GPU` — `cpu` (défaut) | `cuda` | `metal` | `vulkan`.
-/// `cuda` : toolkit CUDA (nvcc) requis ; `vulkan` : Vulkan SDK (glslc) +
-/// SPIRV-Headers requis ; `metal` : macOS uniquement.
+/// Build gate of the GPU backend (F10, C3 "optional GPU, viable CPU"):
+/// `TLDL_GPU` variable — `cpu` (default) | `cuda` | `metal` | `vulkan`.
+/// `cuda`: CUDA toolkit (nvcc) required; `vulkan`: Vulkan SDK (glslc) +
+/// SPIRV-Headers required; `metal`: macOS only.
 #[derive(Clone, Copy, PartialEq)]
 enum Gpu {
     Cpu,
@@ -57,8 +57,8 @@ fn gpu_from_env() -> Result<Gpu, String> {
         "cuda" => Ok(Gpu::Cuda),
         "vulkan" => Ok(Gpu::Vulkan),
         "metal" => {
-            // Metal n'existe que sur les hôtes Apple (C2) ; la build est
-            // croisée mais l'hébergement est ici le poste de build.
+            // Metal only exists on Apple hosts (C2); the build is
+            // cross but the hosting here is the build machine.
             if env::consts::OS != "macos" {
                 return Err(format!(
                     "TLDL_GPU=metal : Metal est macOS uniquement — \
@@ -75,16 +75,16 @@ fn gpu_from_env() -> Result<Gpu, String> {
 }
 
 fn main() {
-    // Contexte Tauri (icônes, capabilities, ...) — à laisser en place.
+    // Tauri context (icons, capabilities, ...) — leave in place.
     tauri_build::build();
 
-    // F10 : gate du backend GPU (variable `TLDL_GPU`, défaut `cpu`).
+    // F10: gate of the GPU backend (`TLDL_GPU` variable, default `cpu`).
     let gpu = gpu_from_env().expect("TLDL_GPU invalide");
     println!("cargo:rerun-if-env-changed=TLDL_GPU");
-    // Le cfg pilote les `#[link]` des archives des backends GPU (src/asr/
-    // mod.rs, src/tldl_llm_bin.rs). Émis même sans toolchain C++ : le
-    // `cargo check` ne lie pas, et la vraie build l'appliquera si le
-    // toolchain est en place.
+    // The cfg drives the `#[link]` of the GPU backend archives (src/asr/
+    // mod.rs, src/tldl_llm_bin.rs). Emitted even without a C++ toolchain:
+    // `cargo check` does not link, and the real build will apply it if
+    // the toolchain is in place.
     match gpu {
         Gpu::Cuda => println!("cargo:rustc-cfg=tldl_gpu_cuda"),
         Gpu::Metal => println!("cargo:rustc-cfg=tldl_gpu_metal"),
@@ -95,13 +95,13 @@ fn main() {
     let manifest_dir = env::var("CARGO_MANIFEST_DIR").unwrap();
     let out_dir = env::var("OUT_DIR").unwrap();
     let manifest = Path::new(&manifest_dir);
-    // `vendor/` vit à la racine du repo (pas dans src-tauri/).
+    // `vendor/` lives at the repo root (not in src-tauri/).
     let repo_root = manifest.parent().unwrap();
     let src = repo_root.join("vendor/whisper.cpp");
     let out = Path::new(&out_dir);
     let build_dir = out.join("whisper-build");
 
-    // Rebuild du build-script si les sources C / la config CMake bougent.
+    // Rebuild of the build script if the C sources / the CMake config move.
     println!("cargo:rerun-if-changed={}", manifest.join("c/tldl_whisper_shim.c").display());
     println!("cargo:rerun-if-changed={}", src.join("include/whisper.h").display());
     println!("cargo:rerun-if-changed={}", src.join("CMakeLists.txt").display());
@@ -110,9 +110,9 @@ fn main() {
     println!("cargo:rerun-if-changed={}", llama_src.join("include/llama.h").display());
     println!("cargo:rerun-if-changed={}", llama_src.join("CMakeLists.txt").display());
 
-    // Pas de toolchain C++ (CMake + cl.exe ou g++) ? On ne *compile* pas
-    // whisper.cpp, mais on laisse `cargo check` type-vérifier le Rust.
-    // La vraie build se fait sur une machine outillée.
+    // No C++ toolchain (CMake + cl.exe or g++)? We do *not compile*
+    // whisper.cpp, but we let `cargo check` type-check the Rust.
+    // The real build is done on a tooling-equipped machine.
     let toolchain = find_toolchain();
     if toolchain.is_none() || find_cmake().is_none() {
         println!("cargo:warning=toolchain C++ absente (CMake et/ou cl.exe / g++ / c++) : compilation de whisper.cpp ignorée (cargo check uniquement).");
@@ -122,11 +122,11 @@ fn main() {
 
     build_whisper(&src, &build_dir, &toolchain, gpu).expect("build CMake de whisper.cpp en échec");
 
-    // Le shim C (API plate pour Rust) — compilé par `cc`.
+    // The C shim (flat API for Rust) — compiled by `cc`.
     let mut b = cc::Build::new();
     b.file(manifest.join("c/tldl_whisper_shim.c"));
     b.include(src.join("include"));
-    // whisper.h inclut ggml.h.
+    // whisper.h includes ggml.h.
     b.include(src.join("ggml/include"));
     b.warnings(false);
     if let Some(gcc) = gnu_gcc() {
@@ -135,11 +135,11 @@ fn main() {
     b.try_compile("tldl_whisper_shim")
         .expect("compilation du shim C échouée");
 
-    // Archives produites par CMake : whisper (src/), ggml + ggml-base +
-    // ggml-cpu (ggml/src/). Sur GCC elles sortent SANS préfixe `lib`
-    // (ggml.a, ggml-base.a, …), alors que GNU ld ne cherche que
-    // `lib<name>.a` : on pose des copies préfixées dans le même dossier,
-    // puis on émet l'ordre de lien dépendant → dépendu (single-pass).
+    // Archives produced by CMake: whisper (src/), ggml + ggml-base +
+    // ggml-cpu (ggml/src/). Under GCC they come out WITHOUT the `lib`
+    // prefix (ggml.a, ggml-base.a, …), whereas GNU ld only looks for
+    // `lib<name>.a`: we place prefixed copies in the same folder,
+    // then emit the dependent → depending link order (single-pass).
     let libs = collect_link_libs(&build_dir);
     let mut dirs: Vec<std::path::PathBuf> = Vec::new();
     for (_stem, p) in &libs {
@@ -153,7 +153,7 @@ fn main() {
     for dir in &dirs {
         println!("cargo:rustc-link-search=native={}", dir.display());
     }
-    // Copies préfixées (sans écraser une archive posée par CMake).
+    // Prefixed copies (without overwriting an archive placed by CMake).
     for (_stem, p) in &libs {
         if p.extension().is_some_and(|e| e == "a") {
             if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
@@ -164,55 +164,56 @@ fn main() {
             }
         }
     }
-    // Ordre de lien (shim → whisper → ggml) : `#[link]` dans `src/asr/mod.rs`
-    // (pas ici — cf. en-tête : un build script s'appliquerait aux deux
-    // moteurs, qui ne peuvent pas partager le même binaire).
-    // 2) llama.cpp (F4) : wrapper CMake (add_subdirectory vendor/llama.cpp,
-    //    LLAMA_STANDALONE=OFF) + shim C. Les archives ggml de llama.cpp sont
-    //    renommées `tldl_ggml*` : même noms que celles de whisper.cpp, API
-    //    différentes — on les lie sous des noms distincts.
+    // Link order (shim → whisper → ggml): `#[link]` in `src/asr/mod.rs`
+    // (not here — cf. header: a build script would apply to both
+    // engines, which cannot share the same binary).
+    // 2) llama.cpp (F4): CMake wrapper (add_subdirectory vendor/llama.cpp,
+    //    LLAMA_STANDALONE=OFF) + C shim. The ggml archives of llama.cpp are
+    //    renamed `tldl_ggml*`: same names as whisper.cpp's, different
+    //    APIs — we link them under distinct names.
     let llama_build_dir = out.join("llama-build");
     let llama_ggml_libs =
         build_llama(&llama_src, &llama_build_dir, &toolchain, gpu)
             .expect("build CMake de llama.cpp en échec");
 
-    // Rust ne lie pas la stdlib C++ : on la demande sur la cible GNU
-    // (`stdc++`) et sur Apple (`c++`, libc++). Valeurs « dylib » :
-    // partagées par les deux moteurs, sans risque — les archives
-    // statiques n'en tirent les symboles que si référencées.
+    // Rust does not link the C++ stdlib: we request it on the GNU target
+    // (`stdc++`) and on Apple (`c++`, libc++). "dylib" values:
+    // shared by both engines, no risk — the static
+    // archives only pull the symbols out if referenced.
     if toolchain == Toolchain::Gnu {
         println!("cargo:rustc-link-lib=dylib=stdc++");
     }
     if toolchain == Toolchain::Apple {
-        // Mesure double avec le `#[link(name = "c++")]` de
-        // `src/tldl_llm_bin.rs` (binaire `tldl-llm`) ; un `-lc++` en
-        // double est inoffensif.
+        // Double measure with the `#[link(name = "c++")]` of
+        // `src/tldl_llm_bin.rs` (`tldl-llm` binary); a
+        // duplicate `-lc++` is harmless.
         println!("cargo:rustc-link-lib=dylib=c++");
     }
 
-    // F10 : le dossier `lib` du toolkit CUDA — les `#[link]` des import
+    // F10: the CUDA toolkit `lib` folder — the `#[link]` of the import
     // libs `cudart`/`cublas`/`cuda` (src/asr/mod.rs, src/tldl_llm_bin.rs)
-    // résolvent `cudart.lib`/`cublas.lib`/`cuda.lib` (Windows) ou
-    // `-lcudart`/`-lcublas`/`-lcuda` (Linux) dans ce dossier.
+    // resolve `cudart.lib`/`cublas.lib`/`cuda.lib` (Windows) or
+    // `-lcudart`/`-lcublas`/`-lcuda` (Linux) in this folder.
     if gpu == Gpu::Cuda {
         if let Some(dir) = cuda_lib_dir() {
             println!("cargo:rustc-link-search=native={}", dir.display());
         }
     }
 
-    // Chaîne LLM : shim → llama → ggml (llama.cpp) — liée par `#[link]` dans
-    // `src/tldl_llm_bin.rs` (les archives `tldl_ggml*` renommées plus haut
-    // sont posées *in situ* ; les `#[link]` du binaire `tldl-llm` les
-    // résolvent, et les `#[link]` de l'app résolvent le ggml de whisper.cpp
-    // — pas de nom ambigu entre les deux arbres).
+    // LLM chain: shim → llama → ggml (llama.cpp) — linked by `#[link]` in
+    // `src/tldl_llm_bin.rs` (the `tldl_ggml*` archives renamed above
+    // are placed *in situ*; the `#[link]` of the `tldl-llm` binary
+    // resolves them, and the app's `#[link]` resolve whisper.cpp's
+    // ggml — no ambiguous name between the two trees).
     let _ = llama_ggml_libs;
 }
 
-/// Configure + build de llama.cpp (b10884) en libs statiques, via un wrapper
-/// CMake généré dans `OUT_DIR` (add_subdirectory → `LLAMA_STANDALONE=OFF` :
-/// pas de tools/tests/common/server). `gpu` : gate F10 (option `GGML_*` du
-/// backend GPU sur le ggml de llama.cpp). Retourne les noms de lien des
-/// archives `ggml*` renommées (`tldl_ggml`, `tldl_ggml-base`, …).
+/// Configure + build of llama.cpp (b10884) as static libs, via a
+/// CMake wrapper generated in `OUT_DIR` (add_subdirectory →
+/// `LLAMA_STANDALONE=OFF`: no tools/tests/common/server). `gpu`: gate
+/// F10 (`GGML_*` option of the GPU backend on llama.cpp's ggml).
+/// Returns the link names of the renamed `ggml*` archives
+/// (`tldl_ggml`, `tldl_ggml-base`, …).
 fn build_llama(
     src: &Path,
     build_dir: &Path,
@@ -226,17 +227,18 @@ fn build_llama(
     let manifest = Path::new(&manifest_dir);
     let out = Path::new(&out_dir);
 
-    // Wrapper : projet parent minimal qui ajoute llama.cpp en sous-projet.
+    // Wrapper: minimal parent project that adds llama.cpp as a subproject.
     let wrapper = out.join("llama-wrapper");
     std::fs::create_dir_all(&wrapper)
         .map_err(|e| format!("création du wrapper CMake impossible : {e}"))?;
     let f = |p: &Path| p.to_string_lossy().replace('\\', "/");
-    // PAS de `CMAKE_C_STANDARD` ici : le `xxhash.c` du vendor/hash (compilé
-    // en C) basculerait alors en C11, et le garde de `xxhash.h` inclut
-    // `<stdalign.h>` — header C23 absent du SDK Windows < 10.0.22000. Sans
-    // flag `-std`, MSVC reste en C par défaut et le garde bascule sur
-    // `__declspec(align(n))`. Le ggml de llama.cpp pose lui-même
-    // `CMAKE_C_STANDARD 11` dans son propre scope (sa ggml/CMakeLists.txt).
+    // NO `CMAKE_C_STANDARD` here: the `xxhash.c` of vendor/hash (compiled
+    // as C) would then switch to C11, and the guard in `xxhash.h`
+    // includes `<stdalign.h>` — a C23 header missing from the Windows
+    // SDK < 10.0.22000. Without the `-std` flag, MSVC stays C by
+    // default and the guard switches to `__declspec(align(n))`. The
+    // ggml of llama.cpp sets `CMAKE_C_STANDARD 11` itself in its own
+    // scope (its ggml/CMakeLists.txt).
     let mut cml = String::from(
         "cmake_minimum_required(VERSION 3.14)\n\
          project(tldl_llama_wrapper C CXX)\n\
@@ -268,8 +270,8 @@ fn build_llama(
         f(build_dir),
         cfg("CMAKE_BUILD_TYPE", "Release"),
         cfg("BUILD_SHARED_LIBS", "OFF"),
-        // Non-standalone : ces options sont déjà OFF par défaut, mais on les
-        // fige explicitement (pas de tools/tests/server/UI, pas d'OpenSSL).
+        // Non-standalone: these options are already OFF by default, but
+        // we pin them explicitly (no tools/tests/server/UI, no OpenSSL).
         cfg("LLAMA_BUILD_COMMON", "OFF"),
         cfg("LLAMA_BUILD_TESTS", "OFF"),
         cfg("LLAMA_BUILD_TOOLS", "OFF"),
@@ -280,18 +282,19 @@ fn build_llama(
         cfg("LLAMA_OPENSSL", "OFF"),
         cfg("LLAMA_SUBPROCESS", "OFF"),
         cfg("LLAMA_BUILD_IS_DEV", "OFF"),
-        // ggml (llama.cpp) utilise OpenMP par défaut ; on coupe le runtime
-        // OpenMP pour rester 100 % autonome (threadpool interne de ggml),
-        // comme pour la build whisper.
+        // ggml (llama.cpp) uses OpenMP by default; we cut the OpenMP
+        // runtime to stay 100% standalone (ggml internal threadpool),
+        // as for the whisper build.
         cfg("GGML_OPENMP", "OFF"),
-        // ccache (WinLibs) est sur le PATH : ggml le pose en RULE_LAUNCH_COMPILE,
-        // ce qui casse le scan de dépendances MSVC (ex. xxhash) et le parsing
-        // d'arguments nvcc. Coupé pour un build reproductible, sans cache.
+        // ccache (WinLibs) is on the PATH: ggml sets it as
+        // RULE_LAUNCH_COMPILE, which breaks MSVC's dependency scan (e.g.
+        // xxhash) and the parsing of nvcc arguments. Cut for a
+        // reproducible build, without cache.
         cfg("GGML_CCACHE", "OFF"),
     ];
     match gpu {
-        // F10 : le même gate que la build whisper (le binaire `tldl-llm`
-        // embarque le backend GPU de SON ggml, renommé `tldl_ggml*`).
+        // F10: same gate as the whisper build (the `tldl-llm` binary
+        // embeds the GPU backend of ITS ggml, renamed `tldl_ggml*`).
         Gpu::Cuda => {
             args.push(cfg("GGML_CUDA", "ON"));
             if let Some(a) = cuda_cudart_anchor()? {
@@ -305,10 +308,11 @@ fn build_llama(
         }
         Gpu::Metal => args.push(cfg("GGML_METAL", "ON")),
         Gpu::Vulkan => args.push(cfg("GGML_VULKAN", "ON")),
-        // Le cache CMake est sticky : sans flag explicite, une config GPU
-        // antérieure (GGML_CUDA=ON) persisterait au passage GPU → CPU et
-        // casserait le lien (symbole `ggml_backend_cuda_reg` orphelin,
-        // l'archive `ggml-cua` n'étant liée qu'au cfg `tldl_gpu_cuda`).
+        // The CMake cache is sticky: without an explicit flag, a previous
+        // GPU config (GGML_CUDA=ON) would persist on the GPU → CPU
+        // switch and break the link (orphan symbol
+        // `ggml_backend_cuda_reg`, the `ggml-cua` archive only being
+        // linked to the `tldl_gpu_cuda` cfg).
         Gpu::Cpu => {
             args.push(cfg("GGML_CUDA", "OFF"))
         }
@@ -327,8 +331,8 @@ fn build_llama(
     ];
     run_cmake(&cmake, &bargs, "build llama.cpp", tc)?;
 
-    // Renomme les archives ggml* (copies préfixées `tldl_`) et expose tous
-    // les dossiers d'archives au lien Rust.
+    // Renames the `ggml*` archives (prefixed `tldl_` copies) and exposes
+    // all archive folders to the Rust link.
     let renamed = rename_ggml_archives(build_dir);
     for d in archive_dirs(build_dir) {
         println!("cargo:rustc-link-search=native={}", d.to_string_lossy());
@@ -336,8 +340,8 @@ fn build_llama(
     Ok(renamed)
 }
 
-/// Tous les dossiers (sous `root`, y compris lui-même) contenant une archive
-/// `.a`/`.lib` — chemin de recherche pour `rustc-link-search`.
+/// All folders (under `root`, including itself) containing an archive
+/// `.a`/`.lib` — search path for `rustc-link-search`.
 fn archive_dirs(root: &Path) -> Vec<std::path::PathBuf> {
     let mut dirs: Vec<std::path::PathBuf> = Vec::new();
     let mut entries = Vec::new();
@@ -361,19 +365,21 @@ fn archive_dirs(root: &Path) -> Vec<std::path::PathBuf> {
     dirs
 }
 
-/// Copie `src` vers `dst` en l'écrasant : les archives renommées sont posées
-/// *in situ* à côté des originales ; un `cmake --build` incrémental recompile
-/// les originales sans toucher aux copies — il faut resynchroniser à chaque
-/// build, sous peine de lier contre une copie obsolète (ex. encore compilée
-/// avec OpenMP : symboles `GOMP_*` / `omp_get_*` orphelins au lien final).
+/// Copies `src` to `dst` overwriting: the renamed archives are placed
+/// *in situ* next to the originals; an incremental `cmake --build`
+/// recompiles the originals without touching the copies — they must be
+/// re-synced on every build, otherwise we link against a stale copy
+/// (e.g. still compiled with OpenMP: orphan `GOMP_*` / `omp_get_*`
+/// symbols at the final link).
 fn overwrite_copy(src: &Path, dst: &Path) {
     let _ = std::fs::remove_file(dst);
     let _ = std::fs::copy(src, dst);
 }
 
-/// Sous `dir`, copie chaque archive `ggml*.a`/`.lib` vers une variante
-/// préfixée `tldl_` (sans écraser l'originale) et retourne les noms de lien,
-/// triés (ordre de lien : `ggml` avant `ggml-base`, avant `ggml-cpu`, …).
+/// Under `dir`, copies each `ggml*.a`/`.lib` archive to a `tldl_`
+/// prefixed variant (without overwriting the original) and returns the
+/// link names, sorted (link order: `ggml` before `ggml-base`, before
+/// `ggml-cpu`, …).
 fn rename_ggml_archives(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     if !dir.exists() {
@@ -409,10 +415,11 @@ fn rename_ggml_archives(dir: &Path) -> Vec<String> {
     names
 }
 
-/// Dossier des import libs CUDA (`cudart.lib`/`cublas.lib`/`cuda.lib` sous
-/// `lib/x64` Windows, `libcudart.so`/`libcublas.so`/`libcuda.so` sous
-/// `lib64` Linux, `lib` macOS) — `rustc-link-search` pour les `#[link]`
-/// `cudart`/`cublas`/`cuda` des backends `ggml-cuda`/`tldl_ggml-cuda`.
+/// Folder of the CUDA import libs (`cudart.lib`/`cublas.lib`/`cuda.lib`
+/// under `lib/x64` on Windows, `libcudart.so`/`libcublas.so`/`libcuda.so`
+/// under `lib64` on Linux, `lib` on macOS) — `rustc-link-search` for the
+/// `cudart`/`cublas`/`cuda` `#[link]` of the `ggml-cuda`/`tldl_ggml-cuda`
+/// backends.
 fn cuda_lib_dir() -> Option<std::path::PathBuf> {
     let root = env::var_os("CUDA_PATH").or(env::var_os("CUDAToolkit_ROOT"))?;
     let dir = if cfg!(target_os = "windows") {
@@ -429,18 +436,18 @@ fn cuda_lib_dir() -> Option<std::path::PathBuf> {
     }
 }
 
-/// Ancrage `CUDA_CUDART` pour `TLDL_GPU=cuda` sous Windows.
+/// `CUDA_CUDART` anchoring for `TLDL_GPU=cuda` under Windows.
 ///
-/// Avec le toolchain GNU (x86_64-pc-windows-gnu), `FindCUDAToolkit`
-/// (CMake ≥ 4) ne cherche pas `lib/x64` : l'architecture cible `X8664`
-/// n'est pas dans le jeu accepté par le module (`AMD64`/`x64`/`ARM64EC`),
-/// donc `cudart.lib` est « introuvable » et le toolkit déclaré absent —
-/// alors même que le toolkit est bien là. Pré-remplir `CUDA_CUDART`
-/// (variable de cache `-D`) court-circuite le `find_library`
-/// (comportement documenté : aucune recherche si la variable est déjà
-/// posée), et le module en dérive tout le reste (`CUDAToolkit_LIBRARY_DIR`,
-/// cibles `CUDA::*`). Hors Windows, pas d'ancrage : le module résout
-/// `lib64` tout seul.
+/// With the GNU toolchain (x86_64-pc-windows-gnu), `FindCUDAToolkit`
+/// (CMake ≥ 4) does not search `lib/x64`: the target architecture
+/// `X8664` is not in the set accepted by the module (`AMD64`/`x64`/
+/// `ARM64EC`), so `cudart.lib` is "not found" and the toolkit declared
+/// absent — even though the toolkit is right there. Pre-filling
+/// `CUDA_CUDART` (cache variable `-D`) short-circuits the
+/// `find_library` (documented behavior: no search if the variable is
+/// already set), and the module derives everything else
+/// (`CUDAToolkit_LIBRARY_DIR`, `CUDA::*` targets). Outside Windows, no
+/// anchoring: the module resolves `lib64` on its own.
 fn cuda_cudart_anchor() -> Result<Option<String>, String> {
     if !cfg!(target_os = "windows") {
         return Ok(None);
@@ -455,8 +462,8 @@ fn cuda_cudart_anchor() -> Result<Option<String>, String> {
     Ok(Some(format!("-DCUDA_CUDART={}", cudart.to_string_lossy().into_owned())))
 }
 
-/// Configure + build de whisper.cpp en lib statique. `gpu` : gate F10
-/// (option `GGML_*` du backend GPU sur le ggml de whisper.cpp).
+/// Configure + build of whisper.cpp as static libs. `gpu`: gate F10
+/// (`GGML_*` option of the GPU backend on whisper.cpp's ggml).
 fn build_whisper(
     src: &Path,
     build_dir: &Path,
@@ -483,14 +490,15 @@ fn build_whisper(
         cfg("WHISPER_BUILD_EXAMPLES", "OFF"),
         cfg("WHISPER_BUILD_TESTS", "OFF"),
         cfg("WHISPER_BUILD_SERVER", "OFF"),
-        // Pas de runtime OpenMP à bundler (le CPU backend a sa propre threadpool).
+        // No OpenMP runtime to bundle (the CPU backend has its own threadpool).
         cfg("GGML_OPENMP", "OFF"),
-        // ccache (WinLibs) est sur le PATH : ggml le pose en RULE_LAUNCH_COMPILE,
-        // ce qui casse le scan de dépendances MSVC (ex. xxhash) et le parsing
-        // d'arguments nvcc. Coupé pour un build reproductible, sans cache.
+        // ccache (WinLibs) is on the PATH: ggml sets it as
+        // RULE_LAUNCH_COMPILE, which breaks MSVC's dependency scan (e.g.
+        // xxhash) and the parsing of nvcc arguments. Cut for a
+        // reproducible build, without cache.
         cfg("GGML_CCACHE", "OFF"),
     ];
-    // F10 : backend GPU activé au build (jamais par défaut — C3).
+    // F10: GPU backend enabled at build time (never by default — C3).
     match gpu {
         Gpu::Cuda => {
             args.push(cfg("GGML_CUDA", "ON"));
@@ -505,23 +513,24 @@ fn build_whisper(
         }
         Gpu::Metal => args.push(cfg("GGML_METAL", "ON")),
         Gpu::Vulkan => args.push(cfg("GGML_VULKAN", "ON")),
-        // Le cache CMake est sticky : sans flag explicite, une config GPU
-        // antérieure (GGML_CUDA=ON) persisterait au passage GPU → CPU et
-        // casserait le lien (symbole `ggml_backend_cuda_reg` orphelin,
-        // l'archive `ggml-cua` n'étant liée qu'au cfg `tldl_gpu_cuda`).
+        // The CMake cache is sticky: without an explicit flag, a previous
+        // GPU config (GGML_CUDA=ON) would persist on the GPU → CPU
+        // switch and break the link (orphan symbol
+        // `ggml_backend_cuda_reg`, the `ggml-cua` archive only being
+        // linked to the `tldl_gpu_cuda` cfg).
         Gpu::Cpu => {
             args.push(cfg("GGML_CUDA", "OFF"))
         }
     }
     if *tc == Toolchain::Gnu {
-        // `ninja` est fourni par WinLibs ; CMake le trouve sur le PATH
-        // (préfixé ci-dessous par `run_cmake`).
+        // `ninja` is provided by WinLibs; CMake finds it on the PATH
+        // (prefixed below by `run_cmake`).
         args.push(String::from("-G"));
         args.push(String::from("Ninja"));
     }
     run_cmake(&cmake, &args, "configure", tc)?;
 
-    // Build (Release ; `--config` ignoré par les générateurs mono-config).
+    // Build (Release; `--config` ignored by single-config generators).
     let bargs: Vec<String> = vec![
         String::from("--build"),
         build_dir.to_string_lossy().into_owned(),
@@ -540,7 +549,7 @@ fn run_cmake(cmake: &Path, args: &[String], what: &str, tc: &Toolchain) -> Resul
         cmd.arg(a);
     }
     if *tc == Toolchain::Gnu {
-        // Le toolchain MinGW doit être visible par CMake, ninja et gcc.
+        // The MinGW toolchain must be visible to CMake, ninja and gcc.
         if let Some(dir) = gnu_dir() {
             let mut p = dir.to_string_lossy().into_owned();
             p.push_str(&format!(";{}", env::var("PATH").unwrap_or_default()));
@@ -560,7 +569,7 @@ fn run_cmake(cmake: &Path, args: &[String], what: &str, tc: &Toolchain) -> Resul
     Ok(())
 }
 
-/// Séparateur de `PATH` : `;` (Windows), `:` (macOS).
+/// `PATH` separator: `;` (Windows), `:` (macOS).
 fn path_sep() -> char {
     if env::consts::OS == "macos" {
         ':'
@@ -569,7 +578,7 @@ fn path_sep() -> char {
     }
 }
 
-/// CMake : variable `TLDL_CMAKE`, PATH, puis l'emplacement winget standard.
+/// CMake: `TLDL_CMAKE` variable, PATH, then the standard winget location.
 fn find_cmake() -> Option<std::path::PathBuf> {
     if let Ok(p) = env::var("TLDL_CMAKE") {
         let pb = Path::new(&p).to_path_buf();
@@ -597,7 +606,7 @@ fn find_cmake() -> Option<std::path::PathBuf> {
     None
 }
 
-/// Dossiers `bin` candidats pour un toolchain MinGW/WinLibs.
+/// Candidate `bin` folders for a MinGW/WinLibs toolchain.
 fn gnu_candidates() -> Vec<std::path::PathBuf> {
     let mut v = Vec::new();
     if let Ok(d) = env::var("TLDL_MINGW_DIR") {
@@ -612,7 +621,7 @@ fn gnu_candidates() -> Vec<std::path::PathBuf> {
             }
         }
     }
-    // Emplacement courant de ce poste (junction vers le paquet winget WinLibs).
+    // Current location on this machine (junction to the WinLibs winget package).
     let guess = Path::new(r"C:\Users\jeanp\tools\mingw64");
     if guess.join(&exe).exists()
         || guess.join(format!("g++{}", std::env::consts::EXE_SUFFIX)).exists()
@@ -626,7 +635,7 @@ fn gnu_dir() -> Option<std::path::PathBuf> {
     gnu_candidates().into_iter().find(|d| d.exists())
 }
 
-/// Compilateur C (gcc) du toolchain MinGW, s'il existe.
+/// C compiler (gcc) of the MinGW toolchain, if it exists.
 fn gnu_gcc() -> Option<std::path::PathBuf> {
     let d = gnu_dir()?;
     let gcc_exe = format!("gcc{}", std::env::consts::EXE_SUFFIX);
@@ -644,9 +653,10 @@ fn gnu_gcc() -> Option<std::path::PathBuf> {
     None
 }
 
-/// Compilateur C++ (g++) du toolchain MinGW, s'il existe.
-/// `nvcc` ne connaît pas le toolchain GNU : sans `CMAKE_CUDA_HOST_COMPILER`,
-/// il cherche `cl.exe` (MSVC) et l'identification CUDA échoue.
+/// C++ compiler (g++) of the MinGW toolchain, if it exists.
+/// `nvcc` does not know the GNU toolchain: without
+/// `CMAKE_CUDA_HOST_COMPILER`, it looks for `cl.exe` (MSVC) and the
+/// CUDA identification fails.
 fn gnu_gpp() -> Option<std::path::PathBuf> {
     let d = gnu_dir()?;
     let gpp_exe = format!("g++{}", std::env::consts::EXE_SUFFIX);
@@ -664,18 +674,18 @@ fn gnu_gpp() -> Option<std::path::PathBuf> {
     None
 }
 
-/// Un toolchain C++ utilisable existe-t-il (Apple, MSVC ou MinGW) ?
+/// Does a usable C++ toolchain exist (Apple, MSVC or MinGW)?
 fn find_toolchain() -> Option<Toolchain> {
-    // Apple (macOS) : le compilateur système `/usr/bin/c++` (clang++) —
-    // Xcode Command Line Tools. La build se fait sur le Mac (C2) ; pas de
-    // Ninja (le générateur CMake par défaut, Unix Makefiles, suffit).
+    // Apple (macOS): system compiler `/usr/bin/c++` (clang++) —
+    // Xcode Command Line Tools. The build is done on the Mac (C2); no
+    // Ninja (CMake's default generator, Unix Makefiles, is enough).
     if env::consts::OS == "macos" {
         if Path::new("/usr/bin/c++").exists() {
             return Some(Toolchain::Apple);
         }
         return None;
     }
-    // MSVC : cl.exe sur le PATH (Developer Command Prompt) ou une MSVC v14x en place.
+    // MSVC: cl.exe on the PATH (Developer Command Prompt) or an MSVC v14x in place.
     let cl = format!("cl{}", std::env::consts::EXE_SUFFIX);
     if let Ok(path) = env::var("PATH") {
         for dir in path.split(path_sep()) {
@@ -704,8 +714,8 @@ fn find_toolchain() -> Option<Toolchain> {
     None
 }
 
-/// Collecte sous `dir` les archives CMake (whisper, ggml, ggml-base,
-/// ggml-cpu). Retourne (stem canonique, chemin) — préfixe `lib` retiré.
+/// Collects under `dir` the CMake archives (whisper, ggml, ggml-base,
+/// ggml-cpu). Returns (canonical stem, path) — `lib` prefix removed.
 fn collect_link_libs(dir: &Path) -> Vec<(String, std::path::PathBuf)> {
     let mut out = Vec::new();
     if !dir.exists() {
@@ -727,8 +737,8 @@ fn walk_collect(dir: &Path, out: &mut Vec<(String, std::path::PathBuf)>) {
             walk_collect(&p, out);
         } else if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
             let canon = stem.strip_prefix("lib").unwrap_or(stem);
-            // F10 : les stems GPU ne sont trouvés que si `TLDL_GPU` a fait
-            // compiler l'archive correspondante (sinon absente du build).
+            // F10: the GPU stems are only found if `TLDL_GPU` made
+            // the corresponding archive compile (otherwise absent from the build).
             if matches!(
                 canon,
                 "whisper" | "ggml" | "ggml-base" | "ggml-cpu"

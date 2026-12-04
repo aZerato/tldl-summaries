@@ -1,30 +1,30 @@
-//! `tldl-llm` — moteur LLM (llama.cpp b10884) dans un **processus dédié**.
+//! `tldl-llm` — LLM engine (llama.cpp b10884) in a **dedicated process**.
 //!
-//! Pourquoi un processus à part : whisper.cpp v1.9.5 embarque son propre
-//! `ggml` (0.29.0) et llama.cpp b10884 le sien ; les deux exportent les
-//! **mêmes symboles C** (`ggml_*`). Dans un même binaire, le linker ne
-//! résout chaque nom que contre une seule des deux versions — le moteur
-//! « perdant » s'exécute alors contre l'ABI ggml adverse (SIGSEGV en
-//! `ggml_compute_forward_map_custom1`, 242/242 symboles interposés).
-//! Renommer les *archives* ne renomme pas les *symboles*. → chaque moteur
-//! a son propre binaire (l'ASR et le LLM ne tournent jamais en parallèle
-//! de toute façon ; cf. docs/architecture.md §5).
+//! Why a separate process: whisper.cpp v1.9.5 ships its own `ggml`
+//! (0.29.0) and llama.cpp b10884 ships its own; the two export the
+//! **same C symbols** (`ggml_*`). In a single binary, the linker resolves
+//! each name against only one of the two versions — the "losing" engine
+//! then runs against the hostile ggml ABI (SIGSEGV in
+//! `ggml_compute_forward_map_custom1`, 242/242 symbols interposed).
+//! Renaming the *archives* does not rename the *symbols*. → each engine
+//! gets its own binary (the ASR and the LLM never run in parallel anyway;
+//! see docs/architecture.md §5).
 //!
-//! Usage :
-//!   tldl-llm <gguf> <fichier_prompt> [max_tokens] [temperature] [n_gpu_layers] \
+//! Usage:
+//!   tldl-llm <gguf> <prompt_file> [max_tokens] [temperature] [n_gpu_layers] \
 //!             [repeat_penalty] [penalty_window]
-//!   n_gpu_layers : -1 = GPU (toutes les couches), 0 = CPU (défaut) — F10.
-//!   repeat_penalty / penalty_window : pénalité de répétition du sampling
-//!   (cf. engine.rs) ; optionnels, valeurs par défaut = constantes du moteur.
+//!   n_gpu_layers: -1 = GPU (all layers), 0 = CPU (default) — F10.
+//!   repeat_penalty / penalty_window: sampling repetition penalty
+//!   (see engine.rs); optional, default values = engine constants.
 //!
-//! Protocole :
-//!   - stdout : le Markdown généré (et rien d'autre),
-//!   - stderr : lignes `tldl-progress <produit> <max>` (1 ligne/token),
-//!     sinon des messages d'erreur libres,
-//!   - code de sortie : 0 = OK, 1 = erreur.
+//! Protocol:
+//!   - stdout: the generated Markdown (and nothing else),
+//!   - stderr: `tldl-progress <produced> <max>` lines (1 line/token),
+//!     otherwise free-form error messages,
+//!   - exit code: 0 = OK, 1 = error.
 //!
-//! Lien : les `#[link]` ci-dessous cantonnent les bibliothèques llama.cpp
-//! à ce binaire ; le binaire de l'app ne lie que le ggml de whisper.cpp
+//! Linking: the `#[link]` below confine the llama.cpp libraries to this
+//! binary; the app binary only links the ggml of whisper.cpp
 //! (`src/asr/mod.rs`).
 
 #[link(name = "tldl_llama_shim", kind = "static")]
@@ -34,12 +34,12 @@
 #[link(name = "tldl_ggml-cpu", kind = "static")]
 extern "C" {}
 
-// F10 : archives du backend GPU (ggml de llama.cpp, renommées `tldl_ggml*`
-// par build.rs), présentes seulement si `TLDL_GPU` l'a compilée ; le
-// registre `tldl_ggml` les référence (`GGML_USE_*`), d'où *après* les liens
-// ci-dessus. `#[link]` sur un *module* = ignoré par rustc : blocs `extern`
-// vides. Les import libs CUDA (cudart / cublas / pilote `cuda`) suivent :
-// référencés par les objets de `tldl_ggml-cuda`.
+// F10: GPU backend archives (ggml of llama.cpp, renamed `tldl_ggml*`
+// by build.rs), present only if `TLDL_GPU` compiled them in; the
+// `tldl_ggml` registry references them (`GGML_USE_*`), hence *after* the
+// links above. `#[link]` on a *module* = ignored by rustc: empty
+// `extern` blocks. The CUDA import libs (cudart / cublas / `cuda` driver)
+// follow: referenced by the objects of `tldl_ggml-cuda`.
 #[cfg(tldl_gpu_cuda)]
 #[link(name = "tldl_ggml-cuda", kind = "static")]
 extern "C" {}
@@ -59,24 +59,24 @@ extern "C" {}
 #[link(name = "tldl_ggml-metal", kind = "static")]
 extern "C" {}
 
-// Runtime C++ : les objets ggml/llama référencent `operator new`,
-// `__gxx_personality_seh0`, … — sur la cible GNU, Rust ne lie pas
-// `libstdc++` par défaut. La directive `dylib=stdc++` du build script
-// n'atteignait pas la ligne de lien de *ce* binaire (les `#[link]`
-// ci-contre, eux, oui) : on la fige ici, dans le même `-Wl,-Bstatic`
-// bloc (après les objets → ordre de lien correct).
+// C++ runtime: the ggml/llama objects reference `operator new`,
+// `__gxx_personality_seh0`, … — on the GNU target, Rust does not link
+// `libstdc++` by default. The `dylib=stdc++` directive of the build script
+// did not reach the link line of *this* binary (the `#[link]` on the
+// right did): it is pinned here, in the same `-Wl,-Bstatic`
+// block (after the objects → correct link order).
 #[cfg(target_env = "gnu")]
 #[link(name = "stdc++")]
 extern "C" {}
 
-// Apple : libc++ (les objets ggml/llama référencent `operator new`,
-// `__cxa_*`, …). Le build script émet aussi `dylib=c++` (l'app) ; la
-// mesure double est inoffensive (un `-lc++` en double).
+// Apple: libc++ (the ggml/llama objects reference `operator new`,
+// `__cxa_*`, …). The build script also emits `dylib=c++` (the app); the
+// double measure is harmless (a duplicate `-lc++`).
 #[cfg(target_os = "macos")]
 #[link(name = "c++")]
 extern "C" {}
 
-// ggml-cpu (llama.cpp) sonde le nom de la CPU dans le registre
+// ggml-cpu (llama.cpp) probes the CPU name in the registry
 // (HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0) → advapi32.dll.
 #[cfg(target_os = "windows")]
 #[link(name = "advapi32")]
@@ -96,10 +96,10 @@ fn main() {
     };
     let max_tokens: u32 = argv.get(2).and_then(|s| s.parse().ok()).unwrap_or(1024);
     let temperature: f32 = argv.get(3).and_then(|s| s.parse().ok()).unwrap_or(0.3);
-    // F10 : offload GPU. -1 = toutes les couches, 0 (défaut) = CPU.
+    // F10: GPU offload. -1 = all layers, 0 (default) = CPU.
     let n_gpu_layers: i32 = argv.get(4).and_then(|s| s.parse().ok()).unwrap_or(0);
-    // Pénalité de répétition + fenêtre (sampling, cf. engine.rs) : optionnel,
-    // valeurs par défaut = les constantes du moteur.
+    // Repetition penalty + window (sampling, see engine.rs): optional,
+    // default values = the engine constants.
     let repeat_penalty: f32 = argv.get(5).and_then(|s| s.parse().ok()).unwrap_or(engine::REPEAT_PENALTY);
     let penalty_window: c_int = argv.get(6).and_then(|s| s.parse().ok()).unwrap_or(engine::PENALTY_WINDOW);
 
@@ -119,7 +119,7 @@ fn main() {
         }
     };
 
-    // Progression : 1 ligne/token sur stderr, lue par le processus parent.
+    // Progress: 1 line/token on stderr, read by the parent process.
     let out = eng.generate(
         &prompt,
         temperature,

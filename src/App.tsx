@@ -13,9 +13,9 @@ type Page = "import" | "result" | "history" | "contexts" | "settings";
 export default function App() {
   const [page, setPage] = useState<Page>("import");
   const [result, setResult] = useState<PipelineOutput | null>(null);
-  // F15/F16 : id + métadonnées de l'enregistrement de l'historique affiché —
-  // re-résumé et résumés par contexte depuis le résultat (`null` = non
-  // traçable).
+  // F15/F16: id + metadata of the displayed history recording —
+  // re-summary and per-context summaries from the result
+  // (`null` = untraceable).
   const [recordId, setRecordId] = useState<number | null>(null);
   const [resultMeta, setResultMeta] = useState<ResultMeta | null>(null);
   const [config, setConfigState] = useState<AppConfig | null>(null);
@@ -26,11 +26,11 @@ export default function App() {
       .then((c) => {
         if (cancelled) return;
         setConfigState(c);
-        // F20 : **premier lancement** — la langue par défaut est celle du
-        // système (webview `navigator.language` — « fr-… » / « en-… ») ;
-        // sinon `auto` inchangé (interface FR). One-shot : marqueur dans
-        // le localStorage du webview + seulement si `language` est
-        // encore à `auto` (l'utilisateur ne l'a pas modifiée).
+        // F20: **first launch** — the default language is the system one
+        // (the webview's `navigator.language` — « fr-… » / « en-… »);
+        // otherwise `auto` left unchanged (FR UI). One-shot: marker in
+        // the webview's localStorage + only if `language` is still
+        // `auto` (the user has not changed it).
         if (!localStorage.getItem("tldl.f20.langInit") && c.language === "auto") {
           localStorage.setItem("tldl.f20.langInit", "1");
           const sys = systemUiLang(navigator.language);
@@ -49,9 +49,9 @@ export default function App() {
     };
   }, []);
 
-  // F20 : la langue d'interface est déduite de `config.language`
-  // (auto / fr / en — FR par défaut) ; c'est la même valeur qui pilote le
-  // bias ASR et le prompt de résumé (côté Rust).
+  // F20: the UI language is derived from `config.language`
+  // (auto / fr / en — FR by default); it is the same value that drives the
+  // ASR bias and the summary prompt (on the Rust side).
   const uiLang = uiLangFor(config?.language);
   const t = useMemo(() => makeT(uiLang), [uiLang]);
   useEffect(() => {
@@ -76,8 +76,8 @@ export default function App() {
   );
 }
 
-// La coquille de navigation + le rendu des pages (la langue est fournie par
-// le contexte `I18nContext` ci-dessus).
+// The navigation shell + the rendering of the pages (the language is provided
+// by the `I18nContext` context above).
 function AppInner({
   page,
   setPage,
@@ -156,7 +156,7 @@ function AppInner({
               setPage("result");
             }}
             onGoContexts={() => setPage("contexts")}
-            // F16 : redirection vers un résultat existant du fichier.
+            // F16: redirect to an existing result of the file.
             onOpenExisting={(rec) => {
               setResult(toOutput(rec));
               setRecordId(rec.id);

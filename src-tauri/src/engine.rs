@@ -1,42 +1,41 @@
-//! Moteur LLM (llama.cpp b10884) — FFI vers le shim C
+//! LLM engine (llama.cpp b10884) — FFI to the C shim
 //! (`c/tldl_llama_shim.c`).
 //!
-//! Compilé **uniquement** par le binaire `tldl-llm`
-//! (`src/tldl_llm_bin.rs`) : le LLM tourne dans un processus dédié, pas
-//! dans l'app — le ggml de whisper.cpp et le ggml de llama.cpp ne
-//! peuvent pas partager un même processus (cf. `tldl_llm_bin.rs`).
+//! Compiled **only** by the `tldl-llm` binary
+//! (`src/tldl_llm_bin.rs`): the LLM runs in a dedicated process, not in the
+//! app — the ggml of whisper.cpp and the ggml of llama.cpp cannot share the
+//! same process (see `tldl_llm_bin.rs`).
 //!
-//! GPU optionnel (C3, F10) : `n_gpu_layers` (-1 = GPU, 0 = CPU) est passé au
-//! chargement ; sans effet si la build n'active aucun backend GPU. OpenMP
-//! désactivé.
+//! Optional GPU (C3, F10): `n_gpu_layers` (-1 = GPU, 0 = CPU) is passed at
+//! load time; no effect if the build enables no GPU backend. OpenMP
+//! disabled.
 
 use std::os::raw::{c_char, c_int, c_void};
 
-/// Taille de contexte (tokens) : prompt + résumé.
+/// Context size (tokens): prompt + summary.
 pub const N_CTX: c_int = 8192;
-/// Top-p de la chaîne de sampling.
+/// Top-p of the sampling chain.
 const TOP_P: f32 = 0.95;
-/// Graine fixe : résumé reproductible à prompt identique.
+/// Fixed seed: reproducible summary for an identical prompt.
 const SEED: u32 = 0;
-/// Pénalité de répétition (cf. shim C) : casse les boucles de dégénérescence
-/// du sampling — sans elle, le modèle re-récite le même bloc jusqu'à
-/// `max_tokens` sans EOS (ex. « résume en 10 phrases »).
-/// 1.2 = valeur d'Ollama par défaut ; 1.3 testé et abandonné : sur des
-/// entrées courtes le modèle se met à commenter ses propres règles au lieu
-/// de résumer.
+/// Repetition penalty (see C shim): breaks degenerate sampling loops —
+/// without it, the model re-recites the same block up to `max_tokens` with
+/// no EOS (e.g. "summarize in 10 sentences").
+/// 1.2 = Ollama's default value; 1.3 tested and abandoned: on short inputs
+/// the model starts commenting on its own rules instead of summarizing.
 pub const REPEAT_PENALTY: f32 = 1.2;
-/// Fenêtre (tokens) de la pénalité de répétition : doit couvrir la période
-/// du bloc répété, sinon la boucle se soutient (cf. shim C).
+/// Window (tokens) of the repetition penalty: it must cover the period of
+/// the repeated block, otherwise the loop sustains itself (see C shim).
 pub const PENALTY_WINDOW: c_int = 64;
 
-/// Moteur llama.cpp (modèle + contexte) — libéré via `Drop`.
+/// llama.cpp engine (model + context) — freed via `Drop`.
 pub struct Engine {
     raw: *mut ffi::TldlLlama,
 }
 
 impl Engine {
-    /// Charge un GGUF. `model_path` : chemin du fichier `.gguf` ;
-    /// `n_gpu_layers` : `-1` = GPU (toutes les couches), `0` = CPU (F10).
+    /// Loads a GGUF. `model_path`: path of the `.gguf` file;
+    /// `n_gpu_layers`: `-1` = GPU (all layers), `0` = CPU (F10).
     pub fn load(model_path: &str, n_gpu_layers: c_int) -> Result<Self, String> {
         unsafe {
             let cpath = std::ffi::CString::new(model_path).map_err(|e| e.to_string())?;
@@ -62,10 +61,10 @@ impl Engine {
         }
     }
 
-    /// Génère depuis un prompt UTF-8 — le message `user` du dialogue : le
-    /// shim applique le chat template du modèle (celui du GGUF, ou "chatml"
-    /// si le vocabulaire est de type ChatML — ex. Qwen2.5) avant
-    /// tokenisation (fix, carry LLM). `progress` : (tokens produits, max).
+    /// Generates from a UTF-8 prompt — the `user` message of the dialogue:
+    /// the shim applies the model's chat template (the GGUF's, or "chatml"
+    /// if the vocabulary is ChatML-typed — e.g. Qwen2.5) before
+    /// tokenization (fix, LLM carry). `progress`: (tokens produced, max).
     pub fn generate(
         &self,
         prompt: &str,
@@ -78,8 +77,8 @@ impl Engine {
         let bytes = prompt.as_bytes();
         let out_max = (max_tokens as usize) * 32;
         let mut out = vec![0u8; out_max];
-        // Le callback C reçoive le pointeur (gras) du closure par adresse :
-        // il faut garder `fat` en vie pendant tout l'appel.
+        // The C callback receives the (fat) pointer of the closure by
+        // address: `fat` must stay alive for the whole call.
         let mut fat: *mut dyn FnMut(u32, u32) = progress as *mut dyn FnMut(u32, u32);
         let n = unsafe {
             ffi::tldl_llama_generate(
@@ -119,9 +118,9 @@ impl Drop for Engine {
     }
 }
 
-/// Callback de progression (ABI C) : `user` est l'adresse d'un
-/// `*mut dyn FnMut(u32, u32)` stocké (pointeur « gras ») ; on le relit pour
-/// reconstituer la closure Rust.
+/// Progress callback (C ABI): `user` is the address of a stored
+/// `*mut dyn FnMut(u32, u32)` (a "fat" pointer); it is read back to
+/// reconstitute the Rust closure.
 extern "C" fn progress_cb(produced: c_int, max: c_int, user: *mut c_void) {
     unsafe {
         let fp = std::ptr::read(user as *const *mut dyn FnMut(u32, u32));
@@ -130,13 +129,13 @@ extern "C" fn progress_cb(produced: c_int, max: c_int, user: *mut c_void) {
     }
 }
 
-/// Déclarations FFI (shim `c/tldl_llama_shim.c`).
+/// FFI declarations (shim `c/tldl_llama_shim.c`).
 mod ffi {
     use std::os::raw::{c_char, c_int, c_void};
 
-    /// Opaque : moteur llama.cpp (modèle + contexte + vocabulaire). Le champ
-    /// `u8` (non vide) est requis — un ZST n'est pas FFI-safe ; le type
-    /// n'existe que derrière `*mut TldlLlama` (jamais déréférencé par valeur).
+    /// Opaque: llama.cpp engine (model + context + vocabulary). The `u8`
+    /// field (non-empty) is required — a ZST is not FFI-safe; the type only
+    /// exists behind `*mut TldlLlama` (never dereferenced by value).
     #[repr(transparent)]
     pub struct TldlLlama(u8);
 

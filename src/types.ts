@@ -1,9 +1,10 @@
-// Types partagés frontend ↔ noyau Rust (cf. src-tauri).
+// Types shared frontend ↔ Rust core (cf. src-tauri).
 //
-// Convention de fil : les types Rust portent `#[serde(rename_all =
-// "camelCase")]` et Tauri 2 ne convertit que les ARGUMENTS des commandes
-// (JS → Rust), jamais les valeurs de retour — qui arrivent donc avec leurs
-// clés serde (camelCase). Les interfaces ci-dessous reflètent le JSON réel.
+// Wire convention: the Rust types carry `#[serde(rename_all =
+// "camelCase")]` and Tauri 2 only converts the ARGUMENTS of the
+// commands (JS → Rust), never the return values — which therefore
+// arrive with their serde keys (camelCase). The interfaces below
+// reflect the real JSON.
 
 export interface MediaInfo {
   path: string;
@@ -17,8 +18,8 @@ export interface Segment {
   start: number;
   end: number;
   text: string;
-  /** F9 : intervenante du segment (« Intervenante 1 »…) ; `undefined` si
-   *  pas de diarisation (désactivée ou modèle absent). */
+  /** F9: speaker of the segment (« Intervenante 1 »…) ; `undefined` if
+   *  no diarization (disabled or model absent). */
   speaker?: string;
 }
 
@@ -31,29 +32,29 @@ export interface Transcription {
 export interface PipelineOutput {
   transcription: Transcription;
   summaryMarkdown: string;
-  /** Résumé indisponible (modèle LLM absent) — message explicatif. */
+  /** Summary unavailable (LLM model absent) — explanatory message. */
   summaryError: string | null;
   asrModel: string;
   llmModel: string;
-  /** Device utilisé (F10) : ex. « CPU », « NVIDIA … ». */
+  /** Device used (F10): e.g. « CPU », « NVIDIA … ». */
   device: string;
-  /** Note de bascule (F10) : GPU demandé mais non détecté (exécution CPU). */
+  /** Fallback note (F10): GPU requested but not detected (CPU execution). */
   deviceNote: string | null;
-  /** Chemin du fichier source (F13) — lecteur audio de la page résultat. */
+  /** Path of the source file (F13) — audio player of the result page. */
   file: string;
   durationSecs: number;
-  /** F14 : début de la section traitée, dans le fichier source (s) ;
-   *  `0` si le fichier complet a été traité. */
+  /** F14: start of the processed section, in the source file (s);
+   *  `0` if the full file was processed. */
   sectionStart: number;
-  /** F14 : fin de la section traitée, dans le fichier source (s) ;
-   *  `= durationSecs` si le fichier complet a été traité. */
+  /** F14: end of the processed section, in the source file (s);
+   *  `= durationSecs` if the full file was processed. */
   sectionEnd: number;
-  /** F9 : note de dégradation de la diarisation — `null` si les
-   *  intervenants sont présents ou la séparation est désactivée. */
+  /** F9: diarization degradation note — `null` if the
+   *  speakers are present or the separation is disabled. */
   diarError: string | null;
 }
 
-/** Device de calcul ggml (F10). */
+/** ggml compute device (F10). */
 export interface DeviceInfo {
   name: string;
   /** "cpu" | "gpu" | "igpu" | "accel". */
@@ -77,8 +78,8 @@ export interface ModelInfo {
   available: boolean;
 }
 
-/// Progression d'un téléchargement de modèle (F11) — événement
-/// `model-download-progress`.
+/// Progress of a model download (F11) — `model-download-progress`
+/// event.
 export interface DownloadProgress {
   id: string;
   received: number;
@@ -88,49 +89,49 @@ export interface DownloadProgress {
 export interface HistoryRecord {
   id: number;
   file: string;
-  /** Horodatage Unix (secondes) — à formater côté UI. */
+  /** Unix timestamp (seconds) — to format on the UI side. */
   created: number;
   durationSecs: number;
   asrModel: string;
   llmModel: string;
-  /** Device de calcul utilisé (F10) ; vide avant la migration. */
+  /** Compute device used (F10); empty before the migration. */
   device: string;
-  /** Nom du contexte de prompt (F15) ; vide avant la migration. */
+  /** Name of the prompt context (F15); empty before the migration. */
   contextName: string;
   transcription: string;
-  /** JSON complet du `Transcription` (texte + segments + langue) ;
-   *  `null` sur les lignes écrites avant la migration. */
+  /** Full JSON of the `Transcription` (text + segments + language);
+   *  `null` on rows written before the migration. */
   transcriptionJson: string | null;
   summaryMarkdown: string;
-  /** Dossier de rangement (F19) ; `null` = « Sans dossier ». */
+  /** Storage folder (F19); `null` = « Sans dossier ». */
   folderId: number | null;
-  /** F14 : début de la section traitée, dans le fichier source (s) ;
-   *  `0` si le fichier complet a été traité. */
+  /** F14: start of the processed section, in the source file (s);
+   *  `0` if the full file was processed. */
   sectionStart: number;
-  /** F14 : fin de la section traitée, dans le fichier source (s). */
+  /** F14: end of the processed section, in the source file (s). */
   sectionEnd: number;
 }
 
-/** Dossier de rangement (F19) : les résultats sont rangés dans au plus un
- *  dossier ; « Sans dossier » est l'état par défaut (jamais supprimé par
- *  la suppression d'un dossier). */
+/** Storage folder (F19): results are filed into at most one
+ *  folder; « Sans dossier » is the default state (never removed by
+ *  deleting a folder). */
 export interface Folder {
   id: number;
   name: string;
-  /** Horodatage Unix (secondes) — à formater côté UI. */
+  /** Unix timestamp (seconds) — to format on the UI side. */
   created: number;
-  /** Nombre d'enregistrements rangés dans ce dossier. */
+  /** Number of recordings filed in this folder. */
   count: number;
 }
 
-/** Contexte de prompt (F15) — instructions de **résumé** réutilisables :
- *  n'agit que sur l'étape LLM, jamais sur la transcription. */
-/** Vue frontend : métadonnées de l'enregistrement affiché (page Résultat) —
- *  le retour Rust `PipelineOutput` n'en porte pas. */
+/** Prompt context (F15) — reusable **summary** instructions:
+ *  only acts on the LLM step, never on the transcription. */
+/** Frontend view: metadata of the displayed recording (Result page) —
+ *  the Rust return `PipelineOutput` does not carry it. */
 export interface ResultMeta {
-  /** Nom du contexte de prompt (F15) ; vide = lignes pré-migration. */
+  /** Name of the prompt context (F15); empty = pre-migration rows. */
   contextName: string;
-  /** Horodatage Unix (secondes). */
+  /** Unix timestamp (seconds). */
   created: number;
 }
 
@@ -139,7 +140,7 @@ export interface PromptContext {
   name: string;
   instructions: string;
   isFavorite: boolean;
-  /** Horodatage Unix (secondes) — à formater côté UI. */
+  /** Unix timestamp (seconds) — to format on the UI side. */
   created: number;
 }
 
@@ -150,30 +151,30 @@ export interface AppConfig {
   language: string;
   temperature: number;
   useGpu: boolean;
-  /** F9 : séparation des intervenants (diarisation) activée. Le nombre
-   *  d'intervenants (auto / N) n'est pas persisté : il est demandé au
-   *  moment de la transcription (argument de `run_pipeline`). */
+  /** F9: speaker separation (diarization) enabled. The number
+   *  of speakers (auto / N) is not persisted: it is asked at
+   *  transcription time (argument of `run_pipeline`). */
   diarize: boolean;
-  /** F17 : provider LLM distant (OpenAI-compatible) — `null` = LLM local
-   *  (llama.cpp) par défaut. Opt-in « à ses risques » (le résumé transite
-   *  sur le réseau). */
+  /** F17: remote LLM provider (OpenAI-compatible) — `null` = local LLM
+   *  (llama.cpp) by default. Opt-in "at your own risk" (the summary
+   *  goes over the network). */
   llmProvider: LlmProvider | null;
-  /** F18 : modèles téléchargés hors catalogue via URL (mode avancé). */
+  /** F18: models downloaded out of catalog via URL (advanced mode). */
   customModels: CustomModel[];
 }
 
-/** F17 : provider LLM distant — le prompt est envoyé à
+/** F17: remote LLM provider — the prompt is sent to
  *  `{baseUrl}/chat/completions` (OpenAI-compatible). */
 export interface LlmProvider {
-  /** Base URL — ex. `http://localhost:11434/v1` (Ollama). */
+  /** Base URL — e.g. `http://localhost:11434/v1` (Ollama). */
   baseUrl: string;
-  /** Identifiant du modèle côté provider (ex. `llama3.1`, `qwen2.5:7b`). */
+  /** Model ID on the provider side (e.g. `llama3.1`, `qwen2.5:7b`). */
   model: string;
-  /** Clé API (beaucoup de providers locaux n'en demandent pas). */
+  /** API key (many local providers do not ask for one). */
   apiKey: string;
 }
 
-/** F18 : modèle téléchargé hors catalogue via une URL (mode avancé). */
+/** F18: model downloaded out of catalog via a URL (advanced mode). */
 export interface CustomModel {
   id: string;
   /** "asr" | "llm" | "diar" */

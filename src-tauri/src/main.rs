@@ -1,4 +1,4 @@
-// Empêche la console supplémentaire sous Windows en release.
+// Suppresses the extra console under Windows in release.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
