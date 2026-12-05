@@ -45,6 +45,7 @@ tldl-summaries/
 ├─ src-tauri/                 # noyau Rust
 │  ├─ build.rs                # CMake (whisper.cpp + llama.cpp) + shims C
 │  ├─ c/                      # shims C (API plate)
+│  ├─ binaries/               # tldl-llm staged by CI for externalBin (gitignored)
 │  └─ src/
 │     ├─ tldl_llm_bin.rs     # binaire tldl-llm (moteur LLM, §5.2)
 │     ├─ engine.rs           # moteur llama.cpp (FFI) — compilé par tldl-llm seul
@@ -67,6 +68,7 @@ tldl-summaries/
 ├─ models/                    # modèles GGUF (hors git)
 ├─ assets/ffmpeg/             # binaires FFmpeg par OS
 ├─ vendor/whisper.cpp/        # v1.9.5 (vendue)
+├─ .github/workflows/         # release.yml — release pipeline (see ci.md)
 └─ docs/
 ```
 
@@ -156,6 +158,10 @@ never concurrent (§5).
   temporary file, progress on stderr (`tldl-progress <produced> <max>`),
   output on stdout. The binary looks for `tldl-llm.exe` next to
   the executable (or `TLDL_LLM_BIN`).
+- **Release packaging**: `tldl-llm` is a separate cargo binary; releases ship
+  it next to the app via `bundle.externalBin` (`tauri.conf.json`). The CI
+  stages it in `src-tauri/binaries/<target_triple>/` before bundling (cf.
+  ci.md) — without it the installers boot but every summary fails.
 - **Degradation**: any LLM error (startup, loading, context,
   crash) does not lose the transcription → banner
   (`PipelineOutput.summary_error`).
@@ -454,3 +460,22 @@ Mechanics (`build.rs` + `tldl_llm_bin.rs`, cf. §5.2):
   `tldl_gpu_metal` → `#[link]` `ggml-metal` (app, `asr/mod.rs`) and
   `tldl_ggml-metal` (`tldl-llm`); `gpu.rs` detects Metal at
   runtime and falls back to CPU if absent.
+
+### 10.4 Release pipeline (GitHub Actions)
+
+Releases are built by GitHub Actions on every **push to `master`**
+(`.github/workflows/release.yml`): a matrix over the three target triples
+(Windows MSVC, Linux, macOS arm64 / Apple Silicon) builds the installers
+(NSIS `.exe` + MSI / `.AppImage` / `.dmg`) and creates / updates a **draft**
+release `v<version>` (version from `tauri.conf.json`), uploaded via
+`softprops/action-gh-release`. Nothing is auto-published — publish the draft
+manually (see ci.md).
+
+The build is self-contained in CI: `vendor/` (whisper.cpp + llama.cpp) is
+cloned at the pinned SHAs (workflow `env`), the per-target **FFmpeg** is
+downloaded (best-effort; the app falls back to a system FFmpeg on `PATH`),
+and `tldl-llm` is staged into `src-tauri/binaries/<triple>/` for
+`bundle.externalBin` (§5.2). Windows enters the VS dev shell to expose
+`cl.exe` / `INCLUDE` / `LIB` to `build.rs` (CMake + Ninja), mirroring the
+local `dev-gpu.ps1`. See **ci.md** for the full rationale and how to change
+the pipeline.

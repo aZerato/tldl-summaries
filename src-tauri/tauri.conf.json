@@ -44,6 +44,9 @@
       "icons/icon-128x128@2x.png"
     ],
     "targets": ["nsis", "msi", "dmg", "appimage"],
+    "externalBin": [
+      "binaries/{{target_triple}}/tldl-llm"
+    ],
     "category": "Utility",
     "shortDescription": "Synthèse locale : transcription + résumé, 100 % hors ligne"
   }
