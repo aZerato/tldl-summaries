@@ -18,7 +18,8 @@
 //!        pointing at its `bin` folder, or
 //!     c) Apple (macOS, build on the Mac — C2): Xcode Command Line Tools
 //!        (`xcode-select --install`) — `/usr/bin/c++` (clang++); CMake via
-//!        `brew install cmake`.
+//!        `brew install cmake`, or
+//!     d) GCC (Linux): `cc`/`gcc` on the PATH (CMake's default).
 //!
 //! Rust: target `x86_64-pc-windows-gnu` (toolchain `stable-x86_64-pc-windows-gnu`,
 //! `rustup override set` in this folder) — or `x86_64-pc-windows-msvc` if MSVC.
@@ -36,6 +37,8 @@ enum Toolchain {
     /// Apple (macOS): system `c++` (`/usr/bin/c++`, clang++) — Xcode
     /// Command Line Tools.
     Apple,
+    /// GCC (Linux): `cc`/`gcc` on the PATH (CMake's default `Unix Makefiles`).
+    Gcc,
 }
 
 /// Build gate of the GPU backend (F10, C3 "optional GPU, viable CPU"):
@@ -180,11 +183,11 @@ fn main() {
         build_llama(&llama_src, &llama_build_dir, &toolchain, gpu)
             .expect("build CMake de llama.cpp en échec");
 
-    // Rust does not link the C++ stdlib: we request it on the GNU target
+    // Rust does not link the C++ stdlib: we request it on the GNU targets
     // (`stdc++`) and on Apple (`c++`, libc++). "dylib" values:
     // shared by both engines, no risk — the static
     // archives only pull the symbols out if referenced.
-    if toolchain == Toolchain::Gnu {
+    if toolchain == Toolchain::Gnu || toolchain == Toolchain::Gcc {
         println!("cargo:rustc-link-lib=dylib=stdc++");
     }
     if toolchain == Toolchain::Apple {
@@ -192,6 +195,12 @@ fn main() {
         // `src/tldl_llm_bin.rs` (`tldl-llm` binary); a
         // duplicate `-lc++` is harmless.
         println!("cargo:rustc-link-lib=dylib=c++");
+        // ggml (both engines) uses Apple's Accelerate framework
+        // (vDSP/BLAS — `GGML_ACCELERATE` ON by default): the static
+        // archives reference `_vDSP_*`. System framework (no bundle);
+        // double measure with the `#[link(name = "Accelerate",
+        // kind = "framework")]` of `src/tldl_llm_bin.rs`.
+        println!("cargo:rustc-link-lib=framework=Accelerate");
     }
 
     // F10: the CUDA toolkit `lib` folder — the `#[link]` of the import
@@ -320,6 +329,11 @@ fn build_llama(
         Gpu::Cpu => {
             args.push(cfg("GGML_CUDA", "OFF"))
         }
+    }
+    if *tc == Toolchain::Msvc {
+        // Pin the compiler to `cl` (cf. `build_whisper`).
+        args.push(cfg("CMAKE_C_COMPILER", "cl"));
+        args.push(cfg("CMAKE_CXX_COMPILER", "cl"));
     }
     if *tc == Toolchain::Gnu {
         args.push(String::from("-G"));
@@ -526,6 +540,13 @@ fn build_whisper(
             args.push(cfg("GGML_CUDA", "OFF"))
         }
     }
+    if *tc == Toolchain::Msvc {
+        // Pin the compiler to `cl`: CMake's auto-detect may skew from the
+        // toolset that links the Rust binary (LNK1143 "corrupt COMDAT" on
+        // skewed object/linker toolsets).
+        args.push(cfg("CMAKE_C_COMPILER", "cl"));
+        args.push(cfg("CMAKE_CXX_COMPILER", "cl"));
+    }
     if *tc == Toolchain::Gnu {
         // `ninja` is provided by WinLibs; CMake finds it on the PATH
         // (prefixed below by `run_cmake`).
@@ -564,11 +585,15 @@ fn run_cmake(cmake: &Path, args: &[String], what: &str, tc: &Toolchain) -> Resul
         .output()
         .map_err(|e| format!("lancement de cmake ({}) impossible : {}", what, e))?;
     if !out.status.success() {
-        return Err(format!(
-            "cmake ({}) a échoué :\n{}",
-            what,
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
+        // stdout too: the configure log (compiler/generator identification)
+        // is what a failure needs to be diagnosed.
+        let mut log = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        if !err.is_empty() {
+            log.push_str("\n");
+            log.push_str(&err);
+        }
+        return Err(format!("cmake ({}) a échoué :\n{}", what, log));
     }
     Ok(())
 }
@@ -678,7 +703,7 @@ fn gnu_gpp() -> Option<std::path::PathBuf> {
     None
 }
 
-/// Does a usable C++ toolchain exist (Apple, MSVC or MinGW)?
+/// Does a usable C++ toolchain exist (Apple, MSVC, MinGW or GCC/Linux)?
 fn find_toolchain() -> Option<Toolchain> {
     // Apple (macOS): system compiler `/usr/bin/c++` (clang++) —
     // Xcode Command Line Tools. The build is done on the Mac (C2); no
@@ -686,6 +711,13 @@ fn find_toolchain() -> Option<Toolchain> {
     if env::consts::OS == "macos" {
         if Path::new("/usr/bin/c++").exists() {
             return Some(Toolchain::Apple);
+        }
+        return None;
+    }
+    // GCC (Linux): `cc`/`gcc` (CMake's default compiler).
+    if env::consts::OS == "linux" {
+        if Path::new("/usr/bin/cc").exists() || Path::new("/usr/bin/gcc").exists() {
+            return Some(Toolchain::Gcc);
         }
         return None;
     }
