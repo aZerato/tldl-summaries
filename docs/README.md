@@ -11,7 +11,7 @@ confidentiality.
 > decision or a feature is finalized, the documents are updated. The key
 > choices are tracked as ADRs with a status.
 
-_Last updated: 2026-12-03_
+_Last updated: 2026-12-04_
 
 ## Index
 
@@ -20,6 +20,7 @@ _Last updated: 2026-12-03_
 | [architecture.md](architecture.md) | Constraints, tech stack, repo layout, pipeline, decisions (ADR) |
 | [features.md](features.md) | Features: MVP + roadmap, acceptance criteria, statuses |
 | [models.md](models.md) | AI models: sizes, quantizations, hardware profiles, default values |
+| [ci.md](ci.md) | Release pipeline: GitHub Actions (multi-OS build, draft release, dependency strategy) |
 
 ## Statuses
 

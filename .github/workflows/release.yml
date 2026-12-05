@@ -1,0 +1,207 @@
+# Release pipeline (push to master -> draft GitHub Release).
+#
+# See docs/ci.md for the full rationale. Highlights:
+#   - `vendor/` (whisper.cpp + llama.cpp) and the bundled FFmpeg are NOT committed;
+#     they are fetched here (pinned SHAs / prebuilt per-OS) so the public repo stays lean.
+#   - `tldl-llm` (the LLM engine, a separate cargo binary the app spawns at runtime)
+#     is staged into `src-tauri/binaries/<triple>/` and shipped via `bundle.externalBin`.
+#   - Draft mode: the release is created as a *draft* — review it, then publish manually.
+name: Release
+
+on:
+  push:
+    branches: [master]
+
+permissions:
+  contents: write
+
+env:
+  # Pinned C-engine sources. MUST match the local `vendor/` clones — bump here (and
+  # locally) together when upgrading whisper.cpp / llama.cpp. See docs/ci.md.
+  WHISPER_SHA: 5922450fbce1ed9d1648babd0d5ac4520055b436
+  LLAMA_SHA: 434ddbbc0e30522e897670681e503b797c12b7c1
+
+jobs:
+  build:
+    name: ${{ matrix.id }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: windows
+            os: windows-latest
+            target: ''
+            triple: x86_64-pc-windows-msvc
+            ffmpeg_arch: win64
+            llm_ext: '.exe'
+            files: |
+              src-tauri/target/bundle/nsis/*
+              src-tauri/target/bundle/wix/*
+          - id: linux
+            os: ubuntu-22.04
+            target: ''
+            triple: x86_64-unknown-linux-gnu
+            ffmpeg_arch: linux64
+            llm_ext: ''
+            files: |
+              src-tauri/target/bundle/appimage/*
+          # macOS is built for the *host* arch (Apple Silicon) only: build.rs
+          # compiles the C++ engines for the host (no C++ cross-compile), so the
+          # Rust target must match the host. No Intel (x86_64) macOS build.
+          - id: macos-arm
+            os: macos-latest
+            target: '--target aarch64-apple-darwin'
+            triple: aarch64-apple-darwin
+            ffmpeg_arch: macosarm64
+            llm_ext: ''
+            files: |
+              src-tauri/target/bundle/dmg/*
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read app version
+        shell: bash
+        run: |
+          ver=$(python3 -c "import json;print(json.load(open('src-tauri/tauri.conf.json'))['version'])")
+          echo "APP_VERSION=$ver" >> "$GITHUB_ENV"
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+
+      - name: Install Rust (stable + macOS targets)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          # Apple-Silicon target for the macOS runners (host arch). Empty on win/linux.
+          targets: ${{ matrix.os == 'macos-latest' && 'aarch64-apple-darwin' || '' }}
+
+      # build.rs compiles C++ (whisper.cpp / llama.cpp) with CMake+Ninja. On Windows
+      # that needs the MSVC toolchain (cl.exe + INCLUDE/LIB), which a plain runner shell
+      # does not have: enter the VS dev shell here and persist it to later steps.
+      - name: MSVC toolchain (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          $vsWhere = 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe'
+          $vsPath = & $vsWhere -latest -property installationPath
+          Import-Module (Join-Path $vsPath 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll') -Force
+          Enter-VsDevShell -VsInstallPath $vsPath
+          Add-Content -Path $env:GITHUB_ENV -Value "INCLUDE=$($env:INCLUDE)"
+          Add-Content -Path $env:GITHUB_ENV -Value "LIB=$($env:LIB)"
+          $clDir = & $vsWhere -latest -find 'Common7\Tools\VC\Tools\MSVC\*\bin\HostX64\x64' | Select-Object -First 1
+          Add-Content -Path $env:GITHUB_PATH -Value $clDir
+
+      - name: Toolchain: ninja + webview deps (Linux)
+        if: matrix.os == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build \
+            libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils
+
+      - name: Toolchain: ninja (Windows)
+        if: matrix.os == 'windows-latest'
+        run: choco install -y ninja
+
+      - name: Toolchain: ninja (macOS)
+        if: matrix.os == 'macos-latest'
+        run: |
+          command -v ninja >/dev/null 2>&1 || brew install ninja
+
+      # Not committed to the repo: fetch the exact pinned C-engine sources.
+      - name: Fetch vendor (whisper.cpp + llama.cpp @ pinned SHAs)
+        shell: bash
+        run: |
+          set -e
+          mkdir -p vendor
+          git clone --filter=blob:none --no-checkout https://github.com/ggml-org/whisper.cpp vendor/whisper.cpp
+          git -C vendor/whisper.cpp checkout ${{ env.WHISPER_SHA }}
+          git clone --filter=blob:none --no-checkout https://github.com/ggml-org/llama.cpp vendor/llama.cpp
+          git -C vendor/llama.cpp checkout ${{ env.LLAMA_SHA }}
+
+      # Bundled FFmpeg (C5: video -> WAV *inside* the app). Fetched per-OS from a
+      # prebuilt release (BtbN). Best-effort on purpose: if it fails, the step warns
+      # and the release still builds (the app then falls back to a system FFmpeg on
+      # PATH). See docs/ci.md for the source + how to pin a specific build.
+      - name: Fetch FFmpeg (per-OS, best-effort)
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -e
+          arch="${{ matrix.ffmpeg_arch }}"
+          out="assets/ffmpeg/${{ matrix.triple }}"
+          mkdir -p "$out"
+          curl -sL https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/latest -o /tmp/ff.json
+          url=$(python3 - /tmp/ff.json "$arch" <<'PY'
+          import json, sys
+          d = json.load(open(sys.argv[1]))
+          c = [a['browser_download_url'] for a in d['assets'] if f"-{sys.argv[2]}-" in a['name']]
+          print(next((u for u in c if u.endswith('.zip')), next((u for u in c if u.endswith('.tar.xz')), ''), ))
+          PY
+          )
+          if [ -z "$url" ]; then
+            echo "::warning::No prebuilt FFmpeg asset for arch '$arch' — the app will fall back to a system FFmpeg. See docs/ci.md."
+            exit 0
+          fi
+          curl -sL -o /tmp/ffmpeg.tgz "$url"
+          tmpd=$(mktemp -d)
+          case "$url" in
+            *.zip)    cd "$tmpd" && unzip -q /tmp/ffmpeg.tgz ;;
+            *.tar.xz) tar -xf /tmp/ffmpeg.tgz -C "$tmpd" ;;
+          esac
+          bindir=$(find "$tmpd" -maxdepth 3 -type d -name bin | head -1)
+          cp -v "$bindir/ffmpeg"  "$out/ffmpeg"
+          cp -v "$bindir/ffprobe" "$out/ffprobe"
+          # Prebuilt builds ship their dylibs/dlls alongside (lib/ or in the same folder).
+          rootdir=$(dirname "$bindir")
+          if [ -d "$rootdir/lib" ]; then mkdir -p "$out/lib" && cp -R "$rootdir/lib/." "$out/lib/"; fi
+          echo "FFmpeg staged in $out"
+
+      - name: Install frontend deps
+        run: npm ci
+
+      # Builds BOTH cargo binaries (`tldl` + `tldl-llm`) and the C engines (whisper /
+      # llama) via build.rs. Must run before bundling so `tldl-llm` exists to stage.
+      - name: Build (cargo --release)
+        working-directory: src-tauri
+        run: cargo build --release
+
+      # The app spawns `tldl-llm` next to the executable; stage it where
+      # `bundle.externalBin` (tauri.conf.json) expects it.
+      - name: Stage tldl-llm (externalBin)
+        shell: bash
+        run: |
+          set -e
+          mkdir -p "src-tauri/binaries/${{ matrix.triple }}"
+          cp "src-tauri/target/release/tldl-llm${{ matrix.llm_ext }}" \
+             "src-tauri/binaries/${{ matrix.triple }}/tldl-llm${{ matrix.llm_ext }}"
+
+      # Frontend (`beforeBuildCommand: npm run build`) + cargo (cached) + bundle, with
+      # `tldl-llm` picked up by `bundle.externalBin`. `--config` pins the monorepo layout.
+      - name: Bundle (tauri build)
+        run: npm run tauri build -- --config src-tauri/tauri.conf.json ${{ matrix.target }}
+
+      # Create/update the single *draft* release and attach this OS's installers.
+      # `fail-fast: false` keeps the other OS jobs running if one fails.
+      - name: Create/update draft release + upload
+        if: ${{ !cancelled() }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.APP_VERSION }}
+          name: v${{ env.APP_VERSION }}
+          draft: true
+          prerelease: false
+          generate_release_notes: false
+          body: |
+            TL;DL v${{ env.APP_VERSION }} — 100 % local AI (transcription + structured summary).
+
+            Installers:
+            - Windows: NSIS `.exe` + MSI
+            - Linux: `.AppImage`
+            - macOS: Apple Silicon (arm64) + Intel (x86_64) `.dmg`
+
+            > Draft — review the assets, then publish (see `docs/ci.md`).
+          files: ${{ matrix.files }}

@@ -3,6 +3,9 @@ dist/
 src-tauri/target/
 src-tauri/gen/
 
+# tldl-llm staged per target-triple for bundle.externalBin (rebuilt each CI run)
+src-tauri/binaries/
+
 # Modèles : gros fichiers, jamais versionnés (F11)
 models/*
 !models/.gitkeep
