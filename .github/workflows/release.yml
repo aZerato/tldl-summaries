@@ -2,7 +2,8 @@
 #
 # See docs/ci.md for the full rationale. Highlights:
 #   - `vendor/` (whisper.cpp + llama.cpp) and the bundled FFmpeg are NOT committed;
-#     they are fetched here (pinned SHAs / prebuilt per-OS) so the public repo stays lean.
+#     they are fetched here (pinned SHAs / prebuilt per-OS / Homebrew on macOS)
+#     so the public repo stays lean.
 #   - `tldl-llm` (the LLM engine, a separate cargo binary the app spawns at runtime)
 #     is built FIRST (bare `cargo`, no `externalBin` in play), staged as
 #     `src-tauri/binaries/tldl-llm-<triple>[.exe]`, and shipped via `bundle.externalBin`
@@ -54,7 +55,6 @@ jobs:
             os: macos-latest
             target: '--target aarch64-apple-darwin'
             triple: aarch64-apple-darwin
-            ffmpeg_arch: macosarm64
             llm_ext: ''
             files: |
               src-tauri/target/bundle/dmg/*
@@ -81,9 +81,11 @@ jobs:
           # Apple-Silicon target for the macOS runners (host arch). Empty on win/linux.
           targets: ${{ matrix.os == 'macos-latest' && 'aarch64-apple-darwin' || '' }}
 
-      # build.rs compiles C++ (whisper.cpp / llama.cpp) with CMake+Ninja. On Windows
-      # that needs the MSVC toolchain (cl.exe + INCLUDE/LIB), which a plain runner shell
-      # does not have: enter the VS dev shell here and persist it to later steps.
+      # build.rs compiles C++ (whisper.cpp / llama.cpp) with CMake (default
+      # generators: NMake on Windows, Unix Makefiles elsewhere). On Windows
+      # that needs the MSVC toolchain (cl.exe + INCLUDE/LIB), which a plain
+      # runner shell does not have: enter the VS dev shell here and persist
+      # it to later steps.
       - name: MSVC toolchain (Windows)
         if: matrix.os == 'windows-latest'
         shell: pwsh
@@ -97,21 +99,15 @@ jobs:
           $clDir = & $vsWhere -latest -find 'Common7\Tools\VC\Tools\MSVC\*\bin\HostX64\x64' | Select-Object -First 1
           Add-Content -Path $env:GITHUB_PATH -Value $clDir
 
-      - name: Install ninja + webview deps (Linux)
+      # CMake uses its default generators (NMake / Unix Makefiles) — as
+      # locally. No Ninja here (only the MinGW target uses one, and it
+      # ships its own).
+      - name: Install webview deps (Linux)
         if: matrix.os == 'ubuntu-22.04'
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build \
-            libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils
-
-      - name: Install ninja (Windows)
-        if: matrix.os == 'windows-latest'
-        run: choco install -y ninja
-
-      - name: Install ninja (macOS)
-        if: matrix.os == 'macos-latest'
-        run: |
-          command -v ninja >/dev/null 2>&1 || brew install ninja
+          sudo apt-get install -y libwebkit2gtk-4.1-dev \
+            libappindicator3-dev librsvg2-dev patchelf xdg-utils
 
       # Not committed to the repo: fetch the exact pinned C-engine sources.
       - name: Fetch vendor (whisper.cpp + llama.cpp @ pinned SHAs)
@@ -124,11 +120,12 @@ jobs:
           git clone --filter=blob:none --no-checkout https://github.com/ggml-org/llama.cpp vendor/llama.cpp
           git -C vendor/llama.cpp checkout ${{ env.LLAMA_SHA }}
 
-      # Bundled FFmpeg (C5: video -> WAV *inside* the app). Fetched per-OS from a
-      # prebuilt release (BtbN). Best-effort on purpose: if it fails, the step warns
-      # and the release still builds (the app then falls back to a system FFmpeg on
-      # PATH). See docs/ci.md for the source + how to pin a specific build.
-      - name: Fetch FFmpeg (per-OS, best-effort)
+      # Bundled FFmpeg (C5: video -> WAV *inside* the app). Windows / Linux: fetched
+      # from a prebuilt release (BtbN). Best-effort on purpose: if it fails, the
+      # step warns and the release still builds (the app then falls back to a
+      # system FFmpeg on PATH). See docs/ci.md for the sources.
+      - name: Fetch FFmpeg (win/linux, best-effort)
+        if: matrix.os != 'macos-latest'
         continue-on-error: true
         shell: bash
         run: |
@@ -161,6 +158,81 @@ jobs:
           rootdir=$(dirname "$bindir")
           if [ -d "$rootdir/lib" ]; then mkdir -p "$out/lib" && cp -R "$rootdir/lib/." "$out/lib/"; fi
           echo "FFmpeg staged in $out"
+
+      # macOS: BtbN publishes NO macOS builds (verified: none in any release),
+      # so FFmpeg comes from Homebrew instead (`ffmpeg@7` = pinned major). It is
+      # staged self-contained: transitive dylib closure (otool) into `lib/`,
+      # rpath rewritten to `@executable_path/lib` (media.rs sets no
+      # DYLD_LIBRARY_PATH), and ad-hoc signed (arm64 code must be signed to run).
+      # Best-effort, as the other OS: on failure the .dmg still ships and the
+      # app falls back to a system FFmpeg.
+      - name: Stage FFmpeg (brew, macOS, best-effort)
+        if: matrix.os == 'macos-latest'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -e
+          brew install ffmpeg@7
+          prefix=$(brew --prefix)
+          out="assets/ffmpeg/aarch64-apple-darwin"
+          # Layout like the win/linux fetch: binaries DIRECTLY under the triple
+          # dir (media.rs `find_in` descends one level only) + `lib/` sibling.
+          mkdir -p "$out/lib"
+          cp "$prefix/opt/ffmpeg@7/bin/ffmpeg"  "$out/"
+          cp "$prefix/opt/ffmpeg@7/bin/ffprobe" "$out/"
+          # Transitive dylib closure (otool), restricted to the brew prefix.
+          seen=""
+          queue=( "$out/ffmpeg" "$out/ffprobe" )
+          while [ ${#queue[@]} -gt 0 ]; do
+            bin="${queue[0]}"
+            queue=( "${queue[@]:1}" )
+            while IFS= read -r dep; do
+              [ -z "$dep" ] && continue
+              case "$dep" in
+                /usr/*|/System/*) continue ;;  # system libs/frameworks
+              esac
+              base=$(basename "$dep")
+              case " $seen " in *" $base "*) continue ;; esac
+              f=$(find "$prefix/Cellar" -type f -name "$base" | sort | tail -1)
+              if [ -z "$f" ]; then
+                echo "::warning::FFmpeg : '$base' introuvable sous $prefix — staging incomplète."
+                continue
+              fi
+              cp "$f" "$out/lib/$base"
+              seen="$seen $base"
+              queue=( "$queue[@]" "$out/lib/$base" )
+            done < <(otool -L "$bin" | tail -n +2 | awk '{print $1}')
+          done
+          # Some deps are referenced by a versioned install name (libX.1.dylib):
+          # stage an alias so the rpath lookup finds the file under that name too.
+          if [ -n "$(ls -A "$out/lib")" ]; then
+            for f in "$out/lib/"*; do
+              idname=$(otool -D "$f" | tail -1 | tr -d '[:space:]')
+              ibase=$(basename "$idname")
+              [ -z "$ibase" ] && continue
+              [ -e "$out/lib/$ibase" ] || ln -s "$(basename "$f")" "$out/lib/$ibase"
+            done
+          fi
+          # Self-contained: every staged file resolves its deps in the sibling
+          # `lib/` (the app sets no DYLD_LIBRARY_PATH — media.rs).
+          for f in "$out/ffmpeg" "$out/ffprobe"; do
+            install_name_tool -delete_rpath "$f" 2>/dev/null || true
+            install_name_tool -add_rpath "@executable_path/lib" "$f"
+          done
+          if [ -n "$(ls -A "$out/lib")" ]; then
+            for f in "$out/lib/"*; do
+              [ -L "$f" ] && continue
+              install_name_tool -delete_rpath "$f" 2>/dev/null || true
+              install_name_tool -add_rpath "@executable_path/lib" "$f"
+            done
+          fi
+          # arm64 code must be signed to run (ad-hoc).
+          codesign --force --sign - "$out/ffmpeg" "$out/ffprobe"
+          [ -n "$(ls -A "$out/lib")" ] && codesign --force --sign - "$out/lib/"*
+          # Smoke test: the staged pair must actually run here.
+          "$out/ffmpeg" -version
+          "$out/ffprobe" -version
+          echo "FFmpeg staged in $out (brew ffmpeg@7, arm64)"
 
       - name: Install frontend deps
         run: npm ci
@@ -209,7 +281,7 @@ jobs:
             Installers:
             - Windows: NSIS `.exe` + MSI
             - Linux: `.AppImage`
-            - macOS: Apple Silicon (arm64) + Intel (x86_64) `.dmg`
+            - macOS: Apple Silicon (arm64) `.dmg`
 
             > Draft — review the assets, then publish (see `docs/ci.md`).
           files: ${{ matrix.files }}

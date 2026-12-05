@@ -76,6 +76,14 @@ extern "C" {}
 #[link(name = "c++")]
 extern "C" {}
 
+// Apple: Accelerate (vDSP/BLAS). ggml (llama.cpp) uses it by default
+// (`GGML_ACCELERATE=ON`) — the `tldl_ggml*` archives reference `_vDSP_*`.
+// System framework (no bundle). The build script emits it for the app;
+// this pins it for the `tldl-llm` binary (double measure, cf. `c++`).
+#[cfg(target_os = "macos")]
+#[link(name = "Accelerate", kind = "framework")]
+extern "C" {}
+
 // ggml-cpu (llama.cpp) probes the CPU name in the registry
 // (HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0) → advapi32.dll.
 #[cfg(target_os = "windows")]

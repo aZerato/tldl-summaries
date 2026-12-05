@@ -41,11 +41,13 @@ reproducible:
   **pinned SHAs** in the workflow `env:` (`WHISPER_SHA` / `LLAMA_SHA`).
   These MUST match your local `vendor/` clones — when you upgrade an engine
   locally, bump the SHAs here *and* in your local clone, together.
-- **Bundled FFmpeg** (C5). A prebuilt `ffmpeg` + `ffprobe` per target is
-  downloaded into `assets/ffmpeg/<target>/` before bundling. This step is
-  **best-effort** (`continue-on-error`): if it fails, the release still
-  builds and the app falls back to a system FFmpeg on `PATH` (`media.rs`).
-  See **FFmpeg source** to pin a specific build.
+- **Bundled FFmpeg** (C5). A self-contained `ffmpeg` + `ffprobe` per target
+  is staged into `assets/ffmpeg/<target>/` before bundling: Windows / Linux
+  download a prebuilt release (BtbN); macOS installs Homebrew's `ffmpeg@7`
+  (pinned major) and stages it with its dylib closure (BtbN publishes no
+  macOS builds). These steps are **best-effort** (`continue-on-error`): if
+  they fail, the release still builds and the app falls back to a system
+  FFmpeg on `PATH` (`media.rs`). See **FFmpeg source**.
 - **ONNX Runtime** is committed under `assets/onnxruntime/<target>/`; the
   app **models** are not part of the bundle (opt-in at runtime, F11).
 
@@ -84,14 +86,22 @@ binary the installers boot but every summary fails (missing LLM).
 ## Per-target toolchain notes
 
 - **Windows** enters the VS dev shell (`Enter-VsDevShell`) to expose
-  `cl.exe` + `INCLUDE` / `LIB` to `build.rs` (CMake + **Ninja**, MSVC),
-  then persists them to the job env. This mirrors the local `dev-gpu.ps1` /
-  `cargo-env.ps1` setup.
-- **Linux** installs `ninja-build` + the webview deps
-  (`libwebkit2gtk-4.1-dev`, `libappindicator3-dev`, `librsvg2-dev`,
-  `patchelf`, `xdg-utils`) needed by the Tauri Linux webview.
+  `cl.exe` + `INCLUDE` / `LIB` to `build.rs` (CMake + **NMake** — the
+  default generator, as locally; no Ninja, which only the MinGW target
+  uses), then persists them to the job env. `build.rs` pins
+  `-DCMAKE_C_COMPILER/CXX_COMPILER=cl` (CMake's auto-detect may skew
+  from the toolset that links the Rust binary — LNK1143). Mirrors the
+  local `dev-gpu.ps1` / `cargo-env.ps1` setup.
+- **Linux** installs the webview deps (`libwebkit2gtk-4.1-dev`,
+  `libappindicator3-dev`, `librsvg2-dev`, `patchelf`, `xdg-utils`)
+  needed by the Tauri Linux webview, and builds with the image's
+  `cc`/`gcc` (`Toolchain::Gcc` in `build.rs`, CMake's default
+  `Unix Makefiles`).
 - **macOS** uses the preinstalled Xcode CLT (`clang`) + CMake; the
   Apple-Silicon (`aarch64-apple-darwin`) target is installed up front.
+  ggml (both engines) uses Apple's **Accelerate** framework by default
+  (`GGML_ACCELERATE=ON`, vDSP/BLAS) — linked as a system framework
+  (`-framework Accelerate`), no bundle.
 
 ## Publishing a draft
 
@@ -105,11 +115,20 @@ write; **no extra secret** is needed.
 
 ## FFmpeg source
 
-Prebuilt builds come from **BtbN/FFmpeg-Builds** (*latest* release), matched
-per architecture token (`win64` / `linux64` / `macos64` / `macosarm64`).
-This is dynamic on purpose (no dead links). To pin an exact build, replace
-the "Fetch FFmpeg" step's *latest* lookup with a fixed asset URL (or tag)
-per target, and keep it reproducible.
+- **Windows / Linux** — prebuilt from **BtbN/FFmpeg-Builds** (*latest*
+  release), matched per architecture token (`win64` / `linux64`). Dynamic
+  on purpose (no dead links). To pin an exact build, replace the
+  "Fetch FFmpeg" step's *latest* lookup with a fixed asset URL (or tag)
+  per target, and keep it reproducible.
+- **macOS** — BtbN publishes **no** macOS builds (verified: none in any
+  release of the repo), so the job installs Homebrew's `ffmpeg@7`
+  (pinned major, native arm64 bottle) and stages it self-contained:
+  transitive dylib closure (`otool`) into `lib/`, rpath rewritten to
+  `@executable_path/lib` (`media.rs` sets no `DYLD_LIBRARY_PATH`),
+  ad-hoc signed (arm64 code must be signed to run), then smoke-tested
+  (`ffmpeg -version`). To bump the major, change `ffmpeg@7` in the
+  "Stage FFmpeg" step. The staged `lib/` closure adds roughly 100 MB to
+  the `.dmg`.
 
 ## Changing the pipeline
 
