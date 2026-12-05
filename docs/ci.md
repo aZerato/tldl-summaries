@@ -51,18 +51,35 @@ reproducible:
 
 ## `tldl-llm` is shipped via `externalBin`
 
-`llm/mod.rs` spawns `tldl-llm` **next to the executable** (§5.2). It is a
-separate cargo binary, so the CI stages it where `bundle.externalBin`
-(`tauri.conf.json`) expects it:
+`llm/mod.rs` spawns `tldl-llm` **next to the executable** (§5.2). To ship it
+in a release bundle, it is bundled via `bundle.externalBin`. But `tauri_build`
+**verifies and copies** `externalBin` on every cargo build — so it must be
+staged *before* the app build, yet it is itself built by cargo. Two things
+keep this from breaking local builds:
 
-```
-cargo build --release            # builds `tldl` AND `tldl-llm`
-target/release/tldl-llm[.exe]  ──►  src-tauri/binaries/<target_triple>/tldl-llm[.exe]
-tauri build                      # the bundle picks it up via externalBin
-```
+- **`externalBin` is CI-injected, not in the shared config.** It lives only in
+  `src-tauri/tauri.ci.conf.json`, merged in by the Tauri CLI via
+  `--config src-tauri/tauri.ci.conf.json` (the CLI sets `TAURI_CONFIG`, which
+  `tauri_build` merges). A bare local `cargo build`/`test`/`tauri build` has no
+  `externalBin` → no check → unaffected. Locally, `tldl-llm` is just a cargo
+  sibling of the app (`target/<profile>/tldl-llm`), found "next to the
+  executable" as usual.
+- **The CI pre-stages it.** Order in the workflow:
+  1. `cargo build --release --bin tldl-llm` — bare cargo (no `externalBin`),
+     builds `tldl-llm` + the C engines → `target/release/tldl-llm[.exe]`.
+  2. Stage: `cp target/release/tldl-llm[.exe]` →
+     `src-tauri/binaries/tldl-llm-<target-triple>[.exe]`.
+  3. `tauri build --config src-tauri/tauri.ci.conf.json` — the app's cargo
+     build now has `externalBin` (via `TAURI_CONFIG`); `binaries/tldl-llm-<triple>`
+     exists, so the check passes and the bundle ships it.
 
-`src-tauri/binaries/` is gitignored (rebuilt on every run). Without this,
-the installers would boot but every summary would fail (missing LLM).
+Tauri resolves `externalBin` (`["binaries/tldl-llm"]`) by **name-suffix**
+convention: for target `T` it looks for `binaries/tldl-llm-T[.ext]` in one
+shared `binaries/` dir — the triple goes in the *file name*, not the path
+(`{{target_triple}}` is **not** a Tauri placeholder). `src-tauri/binaries/`
+is gitignored (rebuilt each run). Without the pre-stage the app build dies at
+the `externalBin` check (the file does not exist yet); without the shipped
+binary the installers boot but every summary fails (missing LLM).
 
 ## Per-target toolchain notes
 
@@ -73,8 +90,8 @@ the installers would boot but every summary would fail (missing LLM).
 - **Linux** installs `ninja-build` + the webview deps
   (`libwebkit2gtk-4.1-dev`, `libappindicator3-dev`, `librsvg2-dev`,
   `patchelf`, `xdg-utils`) needed by the Tauri Linux webview.
-- **macOS** uses the preinstalled Xcode CLT (`clang`) + CMake; both Apple
-  targets are installed up front.
+- **macOS** uses the preinstalled Xcode CLT (`clang`) + CMake; the
+  Apple-Silicon (`aarch64-apple-darwin`) target is installed up front.
 
 ## Publishing a draft
 

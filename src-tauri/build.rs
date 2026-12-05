@@ -75,7 +75,11 @@ fn gpu_from_env() -> Result<Gpu, String> {
 }
 
 fn main() {
-    // Tauri context (icons, capabilities, ...) — leave in place.
+    // Tauri context (icons, capabilities, ...) — leave in place. Note:
+    // `tauri_build` also verifies + copies `bundle.externalBin`; that key is
+    // NOT in the shared `tauri.conf.json` (it would make every bare `cargo
+    // build`/`test` require a staged `tldl-llm`) — it is injected in CI via
+    // `--config tauri.ci.conf.json` (merged in through `TAURI_CONFIG`).
     tauri_build::build();
 
     // F10: gate of the GPU backend (`TLDL_GPU` variable, default `cpu`).

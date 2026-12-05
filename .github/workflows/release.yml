@@ -4,7 +4,9 @@
 #   - `vendor/` (whisper.cpp + llama.cpp) and the bundled FFmpeg are NOT committed;
 #     they are fetched here (pinned SHAs / prebuilt per-OS) so the public repo stays lean.
 #   - `tldl-llm` (the LLM engine, a separate cargo binary the app spawns at runtime)
-#     is staged into `src-tauri/binaries/<triple>/` and shipped via `bundle.externalBin`.
+#     is built FIRST (bare `cargo`, no `externalBin` in play), staged as
+#     `src-tauri/binaries/tldl-llm-<triple>[.exe]`, and shipped via `bundle.externalBin`
+#     (CI-injected via `--config tauri.ci.conf.json`); the app build's check passes.
 #   - Draft mode: the release is created as a *draft* — review it, then publish manually.
 name: Release
 
@@ -163,26 +165,32 @@ jobs:
       - name: Install frontend deps
         run: npm ci
 
-      # Builds BOTH cargo binaries (`tldl` + `tldl-llm`) and the C engines (whisper /
-      # llama) via build.rs. Must run before bundling so `tldl-llm` exists to stage.
-      - name: Build (cargo --release)
+      # `tldl-llm` is a separate cargo binary the app spawns at runtime. The release
+      # bundle ships it via `bundle.externalBin` (CI-injected, see tauri.ci.conf.json),
+      # which `tauri_build` verifies + copies — so it must be staged BEFORE the app
+      # build. Build it FIRST (bare `cargo`, no `externalBin` in play, so the build
+      # script does not check for a not-yet-staged file); `tldl-llm` only needs the
+      # C engines.
+      - name: Build tldl-llm (pre-stage)
         working-directory: src-tauri
-        run: cargo build --release
+        run: cargo build --release --bin tldl-llm
 
       # The app spawns `tldl-llm` next to the executable; stage it where
-      # `bundle.externalBin` (tauri.conf.json) expects it.
+      # `bundle.externalBin` (tauri.ci.conf.json) expects it. Tauri looks for
+      # `binaries/<name>-<target-triple>[.ext]` in ONE shared `binaries/` dir.
       - name: Stage tldl-llm (externalBin)
         shell: bash
         run: |
           set -e
-          mkdir -p "src-tauri/binaries/${{ matrix.triple }}"
+          mkdir -p "src-tauri/binaries"
           cp "src-tauri/target/release/tldl-llm${{ matrix.llm_ext }}" \
-             "src-tauri/binaries/${{ matrix.triple }}/tldl-llm${{ matrix.llm_ext }}"
+             "src-tauri/binaries/tldl-llm-${{ matrix.triple }}${{ matrix.llm_ext }}"
 
-      # Frontend (`beforeBuildCommand: npm run build`) + cargo (cached) + bundle, with
-      # `tldl-llm` picked up by `bundle.externalBin`. `--config` pins the monorepo layout.
+      # Frontend (`beforeBuildCommand: npm run build`) + app cargo build + bundle.
+      # `--config tauri.ci.conf.json` injects `bundle.externalBin` (merged via
+      # `TAURI_CONFIG`); `tldl-llm` is staged, so the build script's check passes.
       - name: Bundle (tauri build)
-        run: npm run tauri build -- --config src-tauri/tauri.conf.json ${{ matrix.target }}
+        run: npm run tauri build -- --config src-tauri/tauri.ci.conf.json ${{ matrix.target }}
 
       # Create/update the single *draft* release and attach this OS's installers.
       # `fail-fast: false` keeps the other OS jobs running if one fails.
