@@ -159,9 +159,14 @@ never concurrent (§5).
   output on stdout. The binary looks for `tldl-llm.exe` next to
   the executable (or `TLDL_LLM_BIN`).
 - **Release packaging**: `tldl-llm` is a separate cargo binary; releases ship
-  it next to the app via `bundle.externalBin` (`tauri.conf.json`). The CI
-  stages it in `src-tauri/binaries/<target_triple>/` before bundling (cf.
-  ci.md) — without it the installers boot but every summary fails.
+  it next to the app via `bundle.externalBin` (Tauri resolves
+  `binaries/tldl-llm-<triple>[.exe]`). `externalBin` is **not** in the shared
+  `tauri.conf.json` (that would make every bare `cargo build`/`test` require a
+  staged `tldl-llm`); it is injected in CI via
+  `--config src-tauri/tauri.ci.conf.json` (merged through `TAURI_CONFIG`). The
+  CI **pre-stages** it: `cargo build --bin tldl-llm` (bare, no `externalBin`),
+  stage, then `tauri build` (the `externalBin` check now passes). Without it
+  the installers boot but every summary fails (cf. ci.md).
 - **Degradation**: any LLM error (startup, loading, context,
   crash) does not lose the transcription → banner
   (`PipelineOutput.summary_error`).
@@ -474,8 +479,10 @@ manually (see ci.md).
 The build is self-contained in CI: `vendor/` (whisper.cpp + llama.cpp) is
 cloned at the pinned SHAs (workflow `env`), the per-target **FFmpeg** is
 downloaded (best-effort; the app falls back to a system FFmpeg on `PATH`),
-and `tldl-llm` is staged into `src-tauri/binaries/<triple>/` for
-`bundle.externalBin` (§5.2). Windows enters the VS dev shell to expose
+and `tldl-llm` is **pre-staged** (`cargo build --bin tldl-llm`, bare, then staged
+as `binaries/tldl-llm-<triple>[.exe]` so the app build's `externalBin` check —
+injected via `--config tauri.ci.conf.json` — passes, §5.2). Windows enters the
+VS dev shell to expose
 `cl.exe` / `INCLUDE` / `LIB` to `build.rs` (CMake + Ninja), mirroring the
 local `dev-gpu.ps1`. See **ci.md** for the full rationale and how to change
 the pipeline.
