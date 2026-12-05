@@ -95,18 +95,18 @@ jobs:
           $clDir = & $vsWhere -latest -find 'Common7\Tools\VC\Tools\MSVC\*\bin\HostX64\x64' | Select-Object -First 1
           Add-Content -Path $env:GITHUB_PATH -Value $clDir
 
-      - name: Toolchain: ninja + webview deps (Linux)
+      - name: Install ninja + webview deps (Linux)
         if: matrix.os == 'ubuntu-22.04'
         run: |
           sudo apt-get update
           sudo apt-get install -y ninja-build \
             libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils
 
-      - name: Toolchain: ninja (Windows)
+      - name: Install ninja (Windows)
         if: matrix.os == 'windows-latest'
         run: choco install -y ninja
 
-      - name: Toolchain: ninja (macOS)
+      - name: Install ninja (macOS)
         if: matrix.os == 'macos-latest'
         run: |
           command -v ninja >/dev/null 2>&1 || brew install ninja
