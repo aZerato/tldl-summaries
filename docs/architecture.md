@@ -344,17 +344,20 @@ C/C++ toolchain (the engines are vendored and compiled locally).
   the runtime PATH (DLLs loaded at boot), then `npm run tauri dev`. A
   `tauri dev` in a bare shell fails (build script without VS env;
   `STATUS_DLL_NOT_FOUND` without the CUDA runtime).
-- **CPU build pinned**: `build.rs` pins every backend *archive* we do
-  not link `OFF` up front (`GGML_CUDA`/`GGML_METAL`/`GGML_BLAS`/
-  `GGML_VULKAN`), then the `TLDL_GPU` match turns ON exactly the one it
-  links. The Apple ggml defaults (`GGML_METAL`/`GGML_BLAS` ON) would
-  otherwise make the core `ggml-backend-reg.cpp` reference
-  `ggml_backend_*_reg` of archives we never link (undefined symbols at
-  the final link), and the explicit `OFF` also beats a sticky CMake
-  cache from a prior GPU configure in the same build dir.
-  `GGML_ACCELERATE` is left ON (it is not a backend archive): the CPU
-  backend's vDSP, resolved by the Accelerate framework link (build.rs
-  + `tldl_llm_bin.rs`, cf. ci.md “macOS”).
+- **CPU build pinned**: `build.rs` pins every backend we do not link
+  `OFF` up front (`GGML_CUDA`/`GGML_METAL`/`GGML_BLAS`/`GGML_VULKAN`
+  **and** `GGML_ACCELERATE`), then the `TLDL_GPU` match turns ON exactly
+  the one it links. The Apple ggml defaults (`GGML_METAL`/`GGML_BLAS`/
+  `GGML_ACCELERATE` ON) would otherwise make the core
+  `ggml-backend-reg.cpp` reference `ggml_backend_*_reg` of archives we
+  never link (undefined symbols at the final link), and the explicit
+  `OFF` also beats a sticky CMake cache from a prior GPU configure in
+  the same build dir. `GGML_ACCELERATE` (vDSP/BLAS) is pinned `OFF`
+  too: its path in `ggml-cpu` did not build on the arm64 runner and
+  would skew with `GGML_BLAS=OFF` — so the build is **pure-CPU**
+  (no vDSP, no Accelerate framework link). The `#[link Accelerate]` /
+  `framework=Accelerate` directives are now inert (kept for a future
+  vDSP revisit). cf. ci.md “macOS”.
 - `rusqlite` pinned to **0.38** (last with the `bundled` feature):
   SQLite compiled into the app, no system dependency (C1/C2).
 - **Only network dependency** (C4): `reqwest` blocking + rustls (pure

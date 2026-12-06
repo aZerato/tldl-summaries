@@ -76,10 +76,10 @@ extern "C" {}
 #[link(name = "c++")]
 extern "C" {}
 
-// Apple: Accelerate (vDSP/BLAS). ggml (llama.cpp) uses it by default
-// (`GGML_ACCELERATE=ON`) — the `tldl_ggml*` archives reference `_vDSP_*`.
-// System framework (no bundle). The build script emits it for the app;
-// this pins it for the `tldl-llm` binary (double measure, cf. `c++`).
+// Apple: Accelerate (vDSP/BLAS). Now inert: `GGML_ACCELERATE` is pinned
+// `OFF` (pure-CPU build), so the `tldl_ggml*` archives reference no
+// `_vDSP_*` — the framework link is a no-op. Kept (double measure with
+// the build script's `framework=Accelerate`) for a future vDSP revisit.
 #[cfg(target_os = "macos")]
 #[link(name = "Accelerate", kind = "framework")]
 extern "C" {}
