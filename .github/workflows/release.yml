@@ -23,6 +23,10 @@ env:
   # locally) together when upgrading whisper.cpp / llama.cpp. See docs/ci.md.
   WHISPER_SHA: 5922450fbce1ed9d1648babd0d5ac4520055b436
   LLAMA_SHA: 434ddbbc0e30522e897670681e503b797c12b7c1
+  # macOS deployment target. The C++ engines use `std::filesystem` (ggml-
+  # backend-dl.cpp) which needs 10.15+; Tauri's default is 10.13, so pin 11.0.
+  # Drives both rustc (the binary's min) and CMake (build.rs, see below).
+  MACOSX_DEPLOYMENT_TARGET: "11.0"
 
 jobs:
   build:
@@ -96,12 +100,23 @@ jobs:
           Enter-VsDevShell -VsInstallPath $vsPath
           Add-Content -Path $env:GITHUB_ENV -Value "INCLUDE=$($env:INCLUDE)"
           Add-Content -Path $env:GITHUB_ENV -Value "LIB=$($env:LIB)"
-          $clDir = & $vsWhere -latest -find 'Common7\Tools\VC\Tools\MSVC\*\bin\HostX64\x64' | Select-Object -First 1
-          # Full path to MSVC cl.exe, so build.rs pins the *unambiguous*
-          # MSVC compiler (a bare `cl` on the runner can resolve to a
-          # preinstalled non-MSVC compiler -> GNU `libllama.a` -> LNK1143).
-          Add-Content -Path $env:GITHUB_ENV -Value "TLDL_CL=$(Join-Path $clDir 'cl.exe')"
-          Add-Content -Path $env:GITHUB_PATH -Value $clDir
+          # Resolve the MSVC cl.exe the dev-shell just configured: read it
+          # from the in-shell PATH the dev-shell set up (the *exact* MSVC
+          # compiler), version-independent. `vswhere -find '…MSVC\*\bin\
+          # HostX64\x64'` returns nothing on some images (e.g. VS 2026 /
+          # 18.x), which left `$clDir` null and crashed `Join-Path`.
+          $clExe = (Get-Command cl -ErrorAction SilentlyContinue).Source
+          if (-not $clExe) { $clExe = (Get-Command cl.exe -ErrorAction SilentlyContinue).Source }
+          if (-not $clExe) {
+            Write-Error "cl.exe introuvable dans le dev-shell (VS $($vsPath)) — le build C++ MSVC échouera."
+            exit 1
+          }
+          # Full path to MSVC cl.exe: build.rs pins it as CMAKE_C/CXX_COMPILER
+          # (a bare `cl` on the runner can resolve to a preinstalled non-MSVC
+          # compiler -> GNU `libllama.a` -> LNK1143). Its dir goes on PATH so
+          # `find_toolchain` sees cl.exe in the build step.
+          Add-Content -Path $env:GITHUB_ENV -Value "TLDL_CL=$clExe"
+          Add-Content -Path $env:GITHUB_PATH -Value (Split-Path $clExe -Parent)
 
       # CMake uses its default generators (NMake / Unix Makefiles) — as
       # locally. No Ninja here (only the MinGW target uses one, and it
@@ -113,7 +128,12 @@ jobs:
         if: matrix.os == 'ubuntu-22.04'
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake \
+          # build-essential (gcc/cc) + cmake: the build script compiles the
+          # C++ engines (must not rely on the image's preinstalled toolchain).
+          # libfuse2: the Tauri AppImage bundle runs `linuxdeploy` (itself an
+          # AppImage), which mounts -> needs FUSE (`failed to run
+          # linuxdeploy` otherwise). The webview deps are Tauri's requirement.
+          sudo apt-get install -y build-essential cmake libfuse2 \
             libwebkit2gtk-4.1-dev \
             libappindicator3-dev librsvg2-dev patchelf xdg-utils
 

@@ -372,6 +372,15 @@ fn build_llama(
         args.push(String::from("-G"));
         args.push(String::from("Ninja"));
     }
+    if *tc == Toolchain::Apple {
+        // The C++ engines use `std::filesystem` (ggml-backend-dl.cpp) —
+        // needs macOS 10.15+. Pin the CMake deployment target from the env
+        // (the workflow sets `MACOSX_DEPLOYMENT_TARGET=11.0`, which also
+        // drives rustc via Tauri; the C++ needs it explicitly via CMake,
+        // else it defaults below 10.15 and `std::filesystem` is "unavailable").
+        let dt = env::var("MACOSX_DEPLOYMENT_TARGET").unwrap_or_else(|_| String::from("11.0"));
+        args.push(format!("-DCMAKE_OSX_DEPLOYMENT_TARGET={}", dt));
+    }
     run_cmake(&cmake, &args, "configure llama.cpp", tc)?;
 
     let bargs: Vec<String> = vec![
@@ -647,6 +656,15 @@ fn build_whisper(
         // (prefixed below by `run_cmake`).
         args.push(String::from("-G"));
         args.push(String::from("Ninja"));
+    }
+    if *tc == Toolchain::Apple {
+        // The C++ engines use `std::filesystem` (ggml-backend-dl.cpp) —
+        // needs macOS 10.15+. Pin the CMake deployment target from the env
+        // (the workflow sets `MACOSX_DEPLOYMENT_TARGET=11.0`, which also
+        // drives rustc via Tauri; the C++ needs it explicitly via CMake,
+        // else it defaults below 10.15 and `std::filesystem` is "unavailable").
+        let dt = env::var("MACOSX_DEPLOYMENT_TARGET").unwrap_or_else(|_| String::from("11.0"));
+        args.push(format!("-DCMAKE_OSX_DEPLOYMENT_TARGET={}", dt));
     }
     run_cmake(&cmake, &args, "configure", tc)?;
 

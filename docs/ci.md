@@ -86,25 +86,30 @@ binary the installers boot but every summary fails (missing LLM).
 ## Per-target toolchain notes
 
 - **Windows** enters the VS dev shell (`Enter-VsDevShell`) to expose
-  `cl.exe` + `INCLUDE` / `LIB` to `build.rs`, and persists the **full
-  path to `cl.exe`** as `TLDL_CL` (plus `INCLUDE`/`LIB`) to the job
-  env. `build.rs` then pins that full path (`-DCMAKE_C/CXX_COMPILER=
-  $TLDL_CL`) **and** the **NMake** generator, so CMake uses the MSVC
-  toolset end-to-end and emits MSVC `*.lib` archives. A bare `cl` on
-  the runner can resolve to a preinstalled *non-MSVC* compiler, which
-  made CMake emit a **GNU** `libllama.a` the MSVC linker cannot read
-  (LNK1143 "no symbol for COMDAT section"); the full path + NMake
-  removes that ambiguity. A diagnostic prints the resolved `llama`
-  archive (path + size), and a CMake failure logs the configure stdout
-  (compiler/generator identification). Mirrors the local `dev-gpu.ps1`
-  / `cargo-env.ps1` setup.
+  `cl.exe` + `INCLUDE` / `LIB` to `build.rs`, then resolves the **full
+  path to `cl.exe`** from the *in-shell* PATH the dev-shell set up
+  (`Get-Command cl` — version-independent, unlike `vswhere -find '…
+  MSVC\*\bin\HostX64\x64'` which returns nothing on e.g. VS 2026 /
+  18.x) and persists it as `TLDL_CL` (plus `INCLUDE`/`LIB` and the `cl`
+  dir on `PATH`) to the job env. `build.rs` then pins that full path
+  (`-DCMAKE_C/CXX_COMPILER=$TLDL_CL`) **and** the **NMake** generator,
+  so CMake uses the MSVC toolset end-to-end and emits MSVC `*.lib`
+  archives. A bare `cl` can resolve to a preinstalled *non-MSVC*
+  compiler (which made CMake emit a **GNU** `libllama.a` the MSVC
+  linker cannot read — LNK1143 "no symbol for COMDAT section"); the
+  full path + NMake removes that ambiguity. A diagnostic prints the
+  resolved `llama` archive (path + size); a CMake failure logs the
+  configure stdout. Mirrors the local `dev-gpu.ps1` / `cargo-env.ps1`
+  setup.
 - **Linux** installs the webview deps (`libwebkit2gtk-4.1-dev`,
   `libappindicator3-dev`, `librsvg2-dev`, `patchelf`, `xdg-utils`)
   needed by the Tauri Linux webview, plus `build-essential` (gcc/cc) +
   `cmake` **explicitly** — `build.rs` compiles the C++ engines and must
-  not rely on the image's preinstalled toolchain — then builds with
-  `cc`/`gcc` (`Toolchain::Gcc` in `build.rs`, CMake's default
-  `Unix Makefiles`).
+  not rely on the image's preinstalled toolchain — and **`libfuse2`**
+  for the AppImage bundle (Tauri runs `linuxdeploy`, itself an AppImage,
+  which *mounts* and needs FUSE — `failed to run linuxdeploy`
+  otherwise). Then builds with `cc`/`gcc` (`Toolchain::Gcc` in
+  `build.rs`, CMake's default `Unix Makefiles`).
 - **macOS** uses the preinstalled Xcode CLT (`clang`) + CMake; the
   Apple-Silicon (`aarch64-apple-darwin`) target is installed up front.
   ggml (both engines) is built **pure-CPU**: `GGML_CUDA`/`GGML_METAL`/
@@ -116,6 +121,12 @@ binary the installers boot but every summary fails (missing LLM).
   build on the arm64 runner, so vDSP is off (the `#[link Accelerate]`
   / `framework=Accelerate` directives are now inert — kept for a
   future vDSP revisit). cf. architecture.md §10 “CPU build pinned”.
+  The **deployment target** is pinned `MACOSX_DEPLOYMENT_TARGET=11.0`
+  (workflow env + `build.rs` → `-DCMAKE_OSX_DEPLOYMENT_TARGET`): the
+  C++ engines use `std::filesystem` (`ggml-backend-dl.cpp`), which
+  needs **10.15+**; Tauri's default is 10.13, so `std::filesystem`
+  would be “unavailable: introduced in macOS 10.15”. It drives rustc
+  (the binary's min) *and* CMake (the C++), kept in sync.
 
 ## Publishing a draft
 
