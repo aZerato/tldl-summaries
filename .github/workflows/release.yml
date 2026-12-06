@@ -97,6 +97,10 @@ jobs:
           Add-Content -Path $env:GITHUB_ENV -Value "INCLUDE=$($env:INCLUDE)"
           Add-Content -Path $env:GITHUB_ENV -Value "LIB=$($env:LIB)"
           $clDir = & $vsWhere -latest -find 'Common7\Tools\VC\Tools\MSVC\*\bin\HostX64\x64' | Select-Object -First 1
+          # Full path to MSVC cl.exe, so build.rs pins the *unambiguous*
+          # MSVC compiler (a bare `cl` on the runner can resolve to a
+          # preinstalled non-MSVC compiler -> GNU `libllama.a` -> LNK1143).
+          Add-Content -Path $env:GITHUB_ENV -Value "TLDL_CL=$(Join-Path $clDir 'cl.exe')"
           Add-Content -Path $env:GITHUB_PATH -Value $clDir
 
       # CMake uses its default generators (NMake / Unix Makefiles) — as
@@ -183,9 +187,20 @@ jobs:
           brew install ffmpeg@7
           prefix=$(brew --prefix)
           out="assets/ffmpeg/aarch64-apple-darwin"
+          # Clean any partial state from a failed run before starting: a
+          # half-staged tree would otherwise be bundled by `tauri build`
+          # and the app would run a broken FFmpeg instead of falling back
+          # to a system one.
+          rm -rf "$out"
           # Layout like the win/linux fetch: binaries DIRECTLY under the triple
           # dir (media.rs `find_in` descends one level only) + `lib/` sibling.
           mkdir -p "$out/lib"
+          staged=0
+          # On failure, delete the partial tree so `tauri build` does not
+          # bundle a broken FFmpeg (the app then falls back to a system one);
+          # on success (`staged=1`), keep it.
+          cleanup() { [ "$staged" -eq 1 ] || rm -rf "$out"; }
+          trap cleanup EXIT
           cp "$prefix/opt/ffmpeg@7/bin/ffmpeg"  "$out/"
           cp "$prefix/opt/ffmpeg@7/bin/ffprobe" "$out/"
           # Transitive dylib closure (otool), restricted to the brew prefix.
@@ -259,6 +274,11 @@ jobs:
           # Smoke test: the staged pair must actually run here.
           "$out/ffmpeg" -version
           "$out/ffprobe" -version
+          # Success: mark staged so the EXIT trap does NOT delete `$out`
+          # (a failure before this line leaves `staged=0` -> the trap
+          # removes the partial tree, so `tauri build` falls back to a
+          # system FFmpeg instead of bundling a broken one).
+          staged=1
           echo "FFmpeg staged in $out (brew ffmpeg@7, arm64)"
 
       - name: Install frontend deps

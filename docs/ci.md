@@ -86,16 +86,18 @@ binary the installers boot but every summary fails (missing LLM).
 ## Per-target toolchain notes
 
 - **Windows** enters the VS dev shell (`Enter-VsDevShell`) to expose
-  `cl.exe` + `INCLUDE` / `LIB` to `build.rs` (CMake + **NMake** — the
-  default generator, as locally; no Ninja, which only the MinGW target
-  uses), then persists them to the job env. `build.rs` pins
-  `-DCMAKE_C_COMPILER/CXX_COMPILER=cl` (CMake's auto-detect may skew
-  from the toolset that links the Rust binary — LNK1143). A diagnostic
-  prints the resolved `llama` archive (path + size) to pin down
-  LNK1143 (a truncated or GNU-flavour `libllama.a` where the MSVC link
-  expects `llama.lib`), and a CMake failure now logs the configure
-  stdout (compiler/generator identification). Mirrors the local
-  `dev-gpu.ps1` / `cargo-env.ps1` setup.
+  `cl.exe` + `INCLUDE` / `LIB` to `build.rs`, and persists the **full
+  path to `cl.exe`** as `TLDL_CL` (plus `INCLUDE`/`LIB`) to the job
+  env. `build.rs` then pins that full path (`-DCMAKE_C/CXX_COMPILER=
+  $TLDL_CL`) **and** the **NMake** generator, so CMake uses the MSVC
+  toolset end-to-end and emits MSVC `*.lib` archives. A bare `cl` on
+  the runner can resolve to a preinstalled *non-MSVC* compiler, which
+  made CMake emit a **GNU** `libllama.a` the MSVC linker cannot read
+  (LNK1143 "no symbol for COMDAT section"); the full path + NMake
+  removes that ambiguity. A diagnostic prints the resolved `llama`
+  archive (path + size), and a CMake failure logs the configure stdout
+  (compiler/generator identification). Mirrors the local `dev-gpu.ps1`
+  / `cargo-env.ps1` setup.
 - **Linux** installs the webview deps (`libwebkit2gtk-4.1-dev`,
   `libappindicator3-dev`, `librsvg2-dev`, `patchelf`, `xdg-utils`)
   needed by the Tauri Linux webview, plus `build-essential` (gcc/cc) +
@@ -105,12 +107,15 @@ binary the installers boot but every summary fails (missing LLM).
   `Unix Makefiles`).
 - **macOS** uses the preinstalled Xcode CLT (`clang`) + CMake; the
   Apple-Silicon (`aarch64-apple-darwin`) target is installed up front.
-  ggml (both engines) uses Apple's **Accelerate** framework by default
-  (`GGML_ACCELERATE=ON`, vDSP/BLAS) — linked as a system framework
-  (`-framework Accelerate`), no bundle. The `GGML_METAL`/`GGML_BLAS`
-  backend *archives* are pinned `OFF` (we never link them — the Apple
-  ggml defaults would otherwise leave `ggml_backend_*_reg` undefined;
-  cf. architecture.md §10 “CPU build pinned”).
+  ggml (both engines) is built **pure-CPU**: `GGML_CUDA`/`GGML_METAL`/
+  `GGML_BLAS`/`GGML_VULKAN` **and** `GGML_ACCELERATE` are all pinned
+  `OFF` — the Apple ggml defaults (`METAL`/`BLAS`/`ACCELERATE` ON)
+  would otherwise make the core `ggml-backend-reg.cpp` reference
+  `ggml_backend_*_reg` of archives we never link (undefined symbols),
+  and the `GGML_ACCELERATE` (vDSP/BLAS) path in `ggml-cpu` did not
+  build on the arm64 runner, so vDSP is off (the `#[link Accelerate]`
+  / `framework=Accelerate` directives are now inert — kept for a
+  future vDSP revisit). cf. architecture.md §10 “CPU build pinned”.
 
 ## Publishing a draft
 

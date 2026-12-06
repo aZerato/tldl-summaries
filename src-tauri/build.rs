@@ -202,11 +202,12 @@ fn main() {
         // `src/tldl_llm_bin.rs` (`tldl-llm` binary); a
         // duplicate `-lc++` is harmless.
         println!("cargo:rustc-link-lib=dylib=c++");
-        // ggml (both engines) uses Apple's Accelerate framework
-        // (vDSP/BLAS — `GGML_ACCELERATE` ON by default): the static
-        // archives reference `_vDSP_*`. System framework (no bundle);
-        // double measure with the `#[link(name = "Accelerate",
-        // kind = "framework")]` of `src/tldl_llm_bin.rs`.
+        // Accelerate (vDSP/BLAS): kept as an inert double measure with
+        // the `#[link(name = "Accelerate", kind = "framework")]` of
+        // `src/tldl_llm_bin.rs`. `GGML_ACCELERATE` is pinned `OFF`
+        // (pure-CPU build, see the F10 base pin), so the archives no
+        // longer reference `_vDSP_*` — linking the framework is a no-op
+        // until vDSP is revisited.
         println!("cargo:rustc-link-lib=framework=Accelerate");
     }
 
@@ -311,20 +312,24 @@ fn build_llama(
         // xxhash) and the parsing of nvcc arguments. Cut for a
         // reproducible build, without cache.
         cfg("GGML_CCACHE", "OFF"),
-        // F10: pin every backend ARCHIVE we do NOT link OFF (single source
-        // of truth); the `match gpu` below turns ON exactly the one
+        // F10: pin every backend we do NOT link OFF (single source of
+        // truth); the `match gpu` below turns ON exactly the one
         // `TLDL_GPU` links. Without this the Apple ggml defaults
-        // (METAL/BLAS ON) make the core `ggml-backend-reg.cpp` reference
-        // `ggml_backend_*_reg` of archives we never link (undefined
-        // symbols at the final link); the explicit OFF also beats a sticky
-        // CMake cache from a prior GPU configure in the same build dir.
-        // `GGML_ACCELERATE` stays ON (it is not a backend archive): the
-        // CPU backend's vDSP calls, resolved by the Accelerate framework
-        // link (`Toolchain::Apple` below, and `src/tldl_llm_bin.rs` for
-        // the `tldl-llm` binary).
+        // (METAL/BLAS/ACCELERATE ON) make the core `ggml-backend-reg.cpp`
+        // reference `ggml_backend_*_reg` of archives we never link
+        // (undefined symbols at the final link); the explicit OFF also
+        // beats a sticky CMake cache from a prior GPU configure in the
+        // same build dir. `GGML_ACCELERATE` is pinned OFF too: its
+        // vDSP/BLAS path in `ggml-cpu` did not build on the arm64 runner,
+        // and it would skew with `GGML_BLAS=OFF` — so we build a
+        // pure-CPU `ggml` (no Accelerate, no vDSP), which is portable and
+        // needs no framework link (the `#[link Accelerate]` /
+        // `framework=Accelerate` directives are now inert, kept for a
+        // future vDSP revisit).
         cfg("GGML_CUDA", "OFF"),
         cfg("GGML_METAL", "OFF"),
         cfg("GGML_BLAS", "OFF"),
+        cfg("GGML_ACCELERATE", "OFF"),
         cfg("GGML_VULKAN", "OFF"),
     ];
     match gpu {
@@ -351,9 +356,17 @@ fn build_llama(
         Gpu::Cpu => {}
     }
     if *tc == Toolchain::Msvc {
-        // Pin the compiler to `cl` (cf. `build_whisper`).
-        args.push(cfg("CMAKE_C_COMPILER", "cl"));
-        args.push(cfg("CMAKE_CXX_COMPILER", "cl"));
+        // Force the MSVC toolset end-to-end: the *full path* to MSVC
+        // `cl.exe` via `TLDL_CL` (a bare `cl` on the runner can resolve to
+        // a preinstalled non-MSVC compiler, which made CMake emit a GNU
+        // `libllama.a` the MSVC linker cannot read — LNK1143 "no symbol
+        // for COMDAT section") + the NMake generator (MSVC's native;
+        // archives to `*.lib`, not `lib*.a`).
+        let cl = env::var("TLDL_CL").unwrap_or_else(|_| String::from("cl"));
+        args.push(String::from("-G"));
+        args.push(String::from("NMake Makefiles"));
+        args.push(format!("-DCMAKE_C_COMPILER={}", cl));
+        args.push(format!("-DCMAKE_CXX_COMPILER={}", cl));
     }
     if *tc == Toolchain::Gnu {
         args.push(String::from("-G"));
@@ -576,20 +589,24 @@ fn build_whisper(
         // xxhash) and the parsing of nvcc arguments. Cut for a
         // reproducible build, without cache.
         cfg("GGML_CCACHE", "OFF"),
-        // F10: pin every backend ARCHIVE we do NOT link OFF (single source
-        // of truth); the `match gpu` below turns ON exactly the one
+        // F10: pin every backend we do NOT link OFF (single source of
+        // truth); the `match gpu` below turns ON exactly the one
         // `TLDL_GPU` links. Without this the Apple ggml defaults
-        // (METAL/BLAS ON) make the core `ggml-backend-reg.cpp` reference
-        // `ggml_backend_*_reg` of archives we never link (undefined
-        // symbols at the final link); the explicit OFF also beats a sticky
-        // CMake cache from a prior GPU configure in the same build dir.
-        // `GGML_ACCELERATE` stays ON (it is not a backend archive): the
-        // CPU backend's vDSP calls, resolved by the Accelerate framework
-        // link (`Toolchain::Apple` below, and `src/tldl_llm_bin.rs` for
-        // the `tldl-llm` binary).
+        // (METAL/BLAS/ACCELERATE ON) make the core `ggml-backend-reg.cpp`
+        // reference `ggml_backend_*_reg` of archives we never link
+        // (undefined symbols at the final link); the explicit OFF also
+        // beats a sticky CMake cache from a prior GPU configure in the
+        // same build dir. `GGML_ACCELERATE` is pinned OFF too: its
+        // vDSP/BLAS path in `ggml-cpu` did not build on the arm64 runner,
+        // and it would skew with `GGML_BLAS=OFF` — so we build a
+        // pure-CPU `ggml` (no Accelerate, no vDSP), which is portable and
+        // needs no framework link (the `#[link Accelerate]` /
+        // `framework=Accelerate` directives are now inert, kept for a
+        // future vDSP revisit).
         cfg("GGML_CUDA", "OFF"),
         cfg("GGML_METAL", "OFF"),
         cfg("GGML_BLAS", "OFF"),
+        cfg("GGML_ACCELERATE", "OFF"),
         cfg("GGML_VULKAN", "OFF"),
     ];
     // F10: GPU backend enabled at build time (never by default — C3).
@@ -615,11 +632,15 @@ fn build_whisper(
         Gpu::Cpu => {}
     }
     if *tc == Toolchain::Msvc {
-        // Pin the compiler to `cl`: CMake's auto-detect may skew from the
-        // toolset that links the Rust binary (LNK1143 "corrupt COMDAT" on
-        // skewed object/linker toolsets).
-        args.push(cfg("CMAKE_C_COMPILER", "cl"));
-        args.push(cfg("CMAKE_CXX_COMPILER", "cl"));
+        // Force the MSVC toolset end-to-end (cf. `build_llama`): full
+        // path to MSVC `cl.exe` via `TLDL_CL` + NMake generator, so the
+        // archives come out as MSVC `*.lib` (a GNU `lib*.a` breaks the
+        // MSVC link — LNK1143).
+        let cl = env::var("TLDL_CL").unwrap_or_else(|_| String::from("cl"));
+        args.push(String::from("-G"));
+        args.push(String::from("NMake Makefiles"));
+        args.push(format!("-DCMAKE_C_COMPILER={}", cl));
+        args.push(format!("-DCMAKE_CXX_COMPILER={}", cl));
     }
     if *tc == Toolchain::Gnu {
         // `ninja` is provided by WinLibs; CMake finds it on the PATH
