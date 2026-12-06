@@ -90,18 +90,27 @@ binary the installers boot but every summary fails (missing LLM).
   default generator, as locally; no Ninja, which only the MinGW target
   uses), then persists them to the job env. `build.rs` pins
   `-DCMAKE_C_COMPILER/CXX_COMPILER=cl` (CMake's auto-detect may skew
-  from the toolset that links the Rust binary — LNK1143). Mirrors the
-  local `dev-gpu.ps1` / `cargo-env.ps1` setup.
+  from the toolset that links the Rust binary — LNK1143). A diagnostic
+  prints the resolved `llama` archive (path + size) to pin down
+  LNK1143 (a truncated or GNU-flavour `libllama.a` where the MSVC link
+  expects `llama.lib`), and a CMake failure now logs the configure
+  stdout (compiler/generator identification). Mirrors the local
+  `dev-gpu.ps1` / `cargo-env.ps1` setup.
 - **Linux** installs the webview deps (`libwebkit2gtk-4.1-dev`,
   `libappindicator3-dev`, `librsvg2-dev`, `patchelf`, `xdg-utils`)
-  needed by the Tauri Linux webview, and builds with the image's
+  needed by the Tauri Linux webview, plus `build-essential` (gcc/cc) +
+  `cmake` **explicitly** — `build.rs` compiles the C++ engines and must
+  not rely on the image's preinstalled toolchain — then builds with
   `cc`/`gcc` (`Toolchain::Gcc` in `build.rs`, CMake's default
   `Unix Makefiles`).
 - **macOS** uses the preinstalled Xcode CLT (`clang`) + CMake; the
   Apple-Silicon (`aarch64-apple-darwin`) target is installed up front.
   ggml (both engines) uses Apple's **Accelerate** framework by default
   (`GGML_ACCELERATE=ON`, vDSP/BLAS) — linked as a system framework
-  (`-framework Accelerate`), no bundle.
+  (`-framework Accelerate`), no bundle. The `GGML_METAL`/`GGML_BLAS`
+  backend *archives* are pinned `OFF` (we never link them — the Apple
+  ggml defaults would otherwise leave `ggml_backend_*_reg` undefined;
+  cf. architecture.md §10 “CPU build pinned”).
 
 ## Publishing a draft
 
