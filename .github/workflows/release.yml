@@ -162,10 +162,14 @@ jobs:
       # macOS: BtbN publishes NO macOS builds (verified: none in any release),
       # so FFmpeg comes from Homebrew instead (`ffmpeg@7` = pinned major). It is
       # staged self-contained: transitive dylib closure (otool) into `lib/`,
-      # rpath rewritten to `@executable_path/lib` (media.rs sets no
-      # DYLD_LIBRARY_PATH), and ad-hoc signed (arm64 code must be signed to run).
-      # Best-effort, as the other OS: on failure the .dmg still ships and the
-      # app falls back to a system FFmpeg.
+      # every non-system dylib reference REWRITTEN to
+      # `@executable_path/lib/<soname>` (Homebrew's install names are absolute
+      # `/opt/homebrew/opt/...`, which would only resolve on a Homebrew host;
+      # `lib/` is a sibling of the binaries, so `@executable_path` = their dir —
+      # media.rs sets no DYLD_LIBRARY_PATH, no rpath consulted), and ad-hoc
+      # signed (arm64 code must be signed to run). Best-effort, as the other
+      # OS: on failure the .dmg still ships and the app falls back to a system
+      # FFmpeg.
       - name: Stage FFmpeg (brew, macOS, best-effort)
         if: matrix.os == 'macos-latest'
         continue-on-error: true
@@ -203,29 +207,48 @@ jobs:
               queue=( "$queue[@]" "$out/lib/$base" )
             done < <(otool -L "$bin" | tail -n +2 | awk '{print $1}')
           done
-          # Some deps are referenced by a versioned install name (libX.1.dylib):
-          # stage an alias so the rpath lookup finds the file under that name too.
-          if [ -n "$(ls -A "$out/lib")" ]; then
-            for f in "$out/lib/"*; do
-              idname=$(otool -D "$f" | tail -1 | tr -d '[:space:]')
-              ibase=$(basename "$idname")
-              [ -z "$ibase" ] && continue
-              [ -e "$out/lib/$ibase" ] || ln -s "$(basename "$f")" "$out/lib/$ibase"
-            done
-          fi
-          # Self-contained: every staged file resolves its deps in the sibling
-          # `lib/` (the app sets no DYLD_LIBRARY_PATH — media.rs).
-          for f in "$out/ffmpeg" "$out/ffprobe"; do
-            install_name_tool -delete_rpath "$f" 2>/dev/null || true
-            install_name_tool -add_rpath "@executable_path/lib" "$f"
+          # Rewrite EVERY non-system dep reference — in every staged file
+          # (ffmpeg, ffprobe, and each real dylib in lib/) — to
+          # @executable_path/lib/<soname>. Homebrew's install names are absolute
+          # (/opt/homebrew/opt/...), which would only resolve on a Homebrew host;
+          # @executable_path = the main exe's dir (ffmpeg/ffprobe are in $out,
+          # lib/ its sibling), so the reference is self-contained (no rpath, no
+          # DYLD_LIBRARY_PATH — media.rs). A dep is only rewritten if we staged
+          # it (lib/<soname> exists — the closure above guarantees completeness).
+          rewrite_refs() {
+            local target="$1"
+            while IFS= read -r dep; do
+              [ -z "$dep" ] && continue
+              case "$dep" in
+                /usr/*|/System/*|@rpath/*|@executable_path/*|@loader_path/*) continue ;;
+              esac
+              local base
+              base=$(basename "$dep")
+              [ -e "$out/lib/$base" ] || continue
+              install_name_tool -change "$dep" "@executable_path/lib/$base" "$target"
+            done < <(otool -L "$target" | tail -n +2 | awk '{print $1}')
+          }
+          rewrite_refs "$out/ffmpeg"
+          rewrite_refs "$out/ffprobe"
+          for f in "$out/lib/"*; do
+            [ -e "$f" ] || continue
+            [ -L "$f" ] && continue
+            rewrite_refs "$f"
           done
-          if [ -n "$(ls -A "$out/lib")" ]; then
-            for f in "$out/lib/"*; do
-              [ -L "$f" ] && continue
-              install_name_tool -delete_rpath "$f" 2>/dev/null || true
-              install_name_tool -add_rpath "@executable_path/lib" "$f"
-            done
-          fi
+          # Self-containment: no staged file may still point at /opt/homebrew
+          # (that would only run on a Homebrew host). Any remainder fails the
+          # step (-> the .dmg ships without bundled FFmpeg, the app falls back
+          # to a system one) — guarding against a false-positive smoke test.
+          leftover=0
+          for f in "$out/ffmpeg" "$out/ffprobe" "$out/lib/"*; do
+            [ -e "$f" ] || continue
+            [ -L "$f" ] && continue
+            if otool -L "$f" | grep -q '/opt/homebrew'; then
+              echo "::error::FFmpeg : '$f' reference encore /opt/homebrew — staging non autonome."
+              leftover=1
+            fi
+          done
+          [ "$leftover" -eq 0 ] || exit 1
           # arm64 code must be signed to run (ad-hoc).
           codesign --force --sign - "$out/ffmpeg" "$out/ffprobe"
           [ -n "$(ls -A "$out/lib")" ] && codesign --force --sign - "$out/lib/"*

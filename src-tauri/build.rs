@@ -316,7 +316,10 @@ fn build_llama(
             if *tc == Toolchain::Gnu {
                 let gpp = gnu_gpp().ok_or("TLDL_GPU=cuda : g++ du toolchain MinGW introuvable — requis comme compilateur hôte CUDA (CMAKE_CUDA_HOST_COMPILER).")?;
                 let gpp_path = gpp.to_string_lossy().into_owned();
-                args.push(cfg("CMAKE_CUDA_HOST_COMPILER", &gpp_path));
+                // Built inline (not via `cfg`): the inferred `cfg` closure
+                // would retain the `&gpp_path` borrow (E0597) — `format!`
+                // yields an owned `String`, no borrow escapes into `args`.
+                args.push(format!("-DCMAKE_CUDA_HOST_COMPILER={}", gpp_path));
             }
         }
         Gpu::Metal => args.push(cfg("GGML_METAL", "ON")),
@@ -526,7 +529,10 @@ fn build_whisper(
             if *tc == Toolchain::Gnu {
                 let gpp = gnu_gpp().ok_or("TLDL_GPU=cuda : g++ du toolchain MinGW introuvable — requis comme compilateur hôte CUDA (CMAKE_CUDA_HOST_COMPILER).")?;
                 let gpp_path = gpp.to_string_lossy().into_owned();
-                args.push(cfg("CMAKE_CUDA_HOST_COMPILER", &gpp_path));
+                // Built inline (not via `cfg`): the inferred `cfg` closure
+                // would retain the `&gpp_path` borrow (E0597) — `format!`
+                // yields an owned `String`, no borrow escapes into `args`.
+                args.push(format!("-DCMAKE_CUDA_HOST_COMPILER={}", gpp_path));
             }
         }
         Gpu::Metal => args.push(cfg("GGML_METAL", "ON")),

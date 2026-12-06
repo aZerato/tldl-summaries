@@ -123,12 +123,20 @@ write; **no extra secret** is needed.
 - **macOS** — BtbN publishes **no** macOS builds (verified: none in any
   release of the repo), so the job installs Homebrew's `ffmpeg@7`
   (pinned major, native arm64 bottle) and stages it self-contained:
-  transitive dylib closure (`otool`) into `lib/`, rpath rewritten to
-  `@executable_path/lib` (`media.rs` sets no `DYLD_LIBRARY_PATH`),
-  ad-hoc signed (arm64 code must be signed to run), then smoke-tested
-  (`ffmpeg -version`). To bump the major, change `ffmpeg@7` in the
-  "Stage FFmpeg" step. The staged `lib/` closure adds roughly 100 MB to
-  the `.dmg`.
+  transitive dylib closure (`otool`) into `lib/`, then every non-system
+  install name REWRITTEN to `@executable_path/lib/<soname>` via
+  `install_name_tool -change` — Homebrew's install names are absolute
+  (`/opt/homebrew/opt/...`) and would only resolve on a Homebrew host,
+  so the rewrite is mandatory (an `@rpath` add alone would not suffice).
+  `lib/` is a sibling of `ffmpeg`/`ffprobe`, so `@executable_path` =
+  their dir; no rpath and no `DYLD_LIBRARY_PATH` (`media.rs`). A
+  self-containment check then fails the step if any `/opt/homebrew`
+  reference survives (guards against a false-positive smoke test — the
+  runner *has* Homebrew, so a plain `-version` run would pass there even
+  if the staging were not self-contained). Ad-hoc signed (arm64 code
+  must be signed to run), then smoke-tested (`ffmpeg -version`). To bump
+  the major, change `ffmpeg@7` in the "Stage FFmpeg" step. The staged
+  `lib/` closure adds roughly 100 MB to the `.dmg`.
 
 ## Changing the pipeline
 
