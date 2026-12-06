@@ -102,11 +102,15 @@ jobs:
       # CMake uses its default generators (NMake / Unix Makefiles) — as
       # locally. No Ninja here (only the MinGW target uses one, and it
       # ships its own).
-      - name: Install webview deps (Linux)
+      # `build-essential` (gcc/cc) + `cmake` are installed explicitly: the
+      # build script compiles the C++ engines and must not rely on the
+      # image's preinstalled toolchain (see docs/ci.md).
+      - name: Install build + webview deps (Linux)
         if: matrix.os == 'ubuntu-22.04'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev \
+          sudo apt-get install -y build-essential cmake \
+            libwebkit2gtk-4.1-dev \
             libappindicator3-dev librsvg2-dev patchelf xdg-utils
 
       # Not committed to the repo: fetch the exact pinned C-engine sources.

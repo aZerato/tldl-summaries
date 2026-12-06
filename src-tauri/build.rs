@@ -28,7 +28,7 @@ use std::env;
 use std::path::Path;
 use std::process::Command;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum Toolchain {
     /// MSVC: `cl.exe` on the PATH (or VS Build Tools in place).
     Msvc,
@@ -121,8 +121,15 @@ fn main() {
     // whisper.cpp, but we let `cargo check` type-check the Rust.
     // The real build is done on a tooling-equipped machine.
     let toolchain = find_toolchain();
-    if toolchain.is_none() || find_cmake().is_none() {
-        println!("cargo:warning=toolchain C++ absente (CMake et/ou cl.exe / g++ / c++) : compilation de whisper.cpp ignorée (cargo check uniquement).");
+    let cmake = find_cmake();
+    if toolchain.is_none() || cmake.is_none() {
+        // Precise diagnostic: which part is missing (`toolchain`/`cmake`) —
+        // the `PATH` split of `path_sep` (`;` vs `:`) used to hide CMake on
+        // Linux, so the warning now prints the resolved state of each.
+        println!(
+            "cargo:warning=toolchain C++ absente (toolchain={:?} cmake={:?}) : compilation de whisper.cpp ignorée (cargo check uniquement).",
+            toolchain, cmake
+        );
         return;
     }
     let toolchain = toolchain.unwrap();
@@ -304,6 +311,21 @@ fn build_llama(
         // xxhash) and the parsing of nvcc arguments. Cut for a
         // reproducible build, without cache.
         cfg("GGML_CCACHE", "OFF"),
+        // F10: pin every backend ARCHIVE we do NOT link OFF (single source
+        // of truth); the `match gpu` below turns ON exactly the one
+        // `TLDL_GPU` links. Without this the Apple ggml defaults
+        // (METAL/BLAS ON) make the core `ggml-backend-reg.cpp` reference
+        // `ggml_backend_*_reg` of archives we never link (undefined
+        // symbols at the final link); the explicit OFF also beats a sticky
+        // CMake cache from a prior GPU configure in the same build dir.
+        // `GGML_ACCELERATE` stays ON (it is not a backend archive): the
+        // CPU backend's vDSP calls, resolved by the Accelerate framework
+        // link (`Toolchain::Apple` below, and `src/tldl_llm_bin.rs` for
+        // the `tldl-llm` binary).
+        cfg("GGML_CUDA", "OFF"),
+        cfg("GGML_METAL", "OFF"),
+        cfg("GGML_BLAS", "OFF"),
+        cfg("GGML_VULKAN", "OFF"),
     ];
     match gpu {
         // F10: same gate as the whisper build (the `tldl-llm` binary
@@ -324,14 +346,9 @@ fn build_llama(
         }
         Gpu::Metal => args.push(cfg("GGML_METAL", "ON")),
         Gpu::Vulkan => args.push(cfg("GGML_VULKAN", "ON")),
-        // The CMake cache is sticky: without an explicit flag, a previous
-        // GPU config (GGML_CUDA=ON) would persist on the GPU → CPU
-        // switch and break the link (orphan symbol
-        // `ggml_backend_cuda_reg`, the `ggml-cua` archive only being
-        // linked to the `tldl_gpu_cuda` cfg).
-        Gpu::Cpu => {
-            args.push(cfg("GGML_CUDA", "OFF"))
-        }
+        // CPU mode: the base above already pins every unlinked backend
+        // OFF (sticky cache included) — nothing to turn ON.
+        Gpu::Cpu => {}
     }
     if *tc == Toolchain::Msvc {
         // Pin the compiler to `cl` (cf. `build_whisper`).
@@ -351,6 +368,16 @@ fn build_llama(
         String::from("Release"),
     ];
     run_cmake(&cmake, &bargs, "build llama.cpp", tc)?;
+
+    // Diagnostic (LNK1143 "invalid or corrupt file: no symbol for COMDAT
+    // section" on Windows): report exactly which `llama` archive the final
+    // Rust link will read, and its size — a truncated or wrong-flavor
+    // archive (e.g. a GNU `libllama.a` where the MSVC link expects
+    // `llama.lib`) shows up here.
+    if let Some(llama_lib) = find_archive_under(build_dir, "llama") {
+        let size = std::fs::metadata(&llama_lib).map(|m| m.len()).unwrap_or(0);
+        println!("cargo:warning=llama archive = {} ({} bytes)", llama_lib.display(), size);
+    }
 
     // Renames the `ggml*` archives (prefixed `tldl_` copies) and exposes
     // all archive folders to the Rust link.
@@ -436,6 +463,37 @@ fn rename_ggml_archives(dir: &Path) -> Vec<String> {
     names
 }
 
+/// First archive under `root` whose canonical stem is `stem`
+/// (`lib<stem>.a` / `<stem>.lib`), breadth-first.
+fn find_archive_under(root: &Path, stem: &str) -> Option<std::path::PathBuf> {
+    let mut queue = vec![root.to_path_buf()];
+    while let Some(d) = queue.pop() {
+        let mut entries = Vec::new();
+        if let Ok(rd) = std::fs::read_dir(&d) {
+            for e in rd.flatten() {
+                entries.push(e.path());
+            }
+        }
+        for p in entries {
+            if p.is_dir() {
+                queue.push(p);
+                continue;
+            }
+            let (Some(s), Some(ext)) = (
+                p.file_stem().and_then(|s| s.to_str()),
+                p.extension().and_then(|e| e.to_str()),
+            ) else {
+                continue;
+            };
+            let canon = s.strip_prefix("lib").unwrap_or(s);
+            if canon == stem && (ext == "a" || ext == "lib") {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
 /// Folder of the CUDA import libs (`cudart.lib`/`cublas.lib`/`cuda.lib`
 /// under `lib/x64` on Windows, `libcudart.so`/`libcublas.so`/`libcuda.so`
 /// under `lib64` on Linux, `lib` on macOS) — `rustc-link-search` for the
@@ -518,6 +576,21 @@ fn build_whisper(
         // xxhash) and the parsing of nvcc arguments. Cut for a
         // reproducible build, without cache.
         cfg("GGML_CCACHE", "OFF"),
+        // F10: pin every backend ARCHIVE we do NOT link OFF (single source
+        // of truth); the `match gpu` below turns ON exactly the one
+        // `TLDL_GPU` links. Without this the Apple ggml defaults
+        // (METAL/BLAS ON) make the core `ggml-backend-reg.cpp` reference
+        // `ggml_backend_*_reg` of archives we never link (undefined
+        // symbols at the final link); the explicit OFF also beats a sticky
+        // CMake cache from a prior GPU configure in the same build dir.
+        // `GGML_ACCELERATE` stays ON (it is not a backend archive): the
+        // CPU backend's vDSP calls, resolved by the Accelerate framework
+        // link (`Toolchain::Apple` below, and `src/tldl_llm_bin.rs` for
+        // the `tldl-llm` binary).
+        cfg("GGML_CUDA", "OFF"),
+        cfg("GGML_METAL", "OFF"),
+        cfg("GGML_BLAS", "OFF"),
+        cfg("GGML_VULKAN", "OFF"),
     ];
     // F10: GPU backend enabled at build time (never by default — C3).
     match gpu {
@@ -537,14 +610,9 @@ fn build_whisper(
         }
         Gpu::Metal => args.push(cfg("GGML_METAL", "ON")),
         Gpu::Vulkan => args.push(cfg("GGML_VULKAN", "ON")),
-        // The CMake cache is sticky: without an explicit flag, a previous
-        // GPU config (GGML_CUDA=ON) would persist on the GPU → CPU
-        // switch and break the link (orphan symbol
-        // `ggml_backend_cuda_reg`, the `ggml-cua` archive only being
-        // linked to the `tldl_gpu_cuda` cfg).
-        Gpu::Cpu => {
-            args.push(cfg("GGML_CUDA", "OFF"))
-        }
+        // CPU mode: the base above already pins every unlinked backend
+        // OFF (sticky cache included) — nothing to turn ON.
+        Gpu::Cpu => {}
     }
     if *tc == Toolchain::Msvc {
         // Pin the compiler to `cl`: CMake's auto-detect may skew from the
@@ -604,12 +672,12 @@ fn run_cmake(cmake: &Path, args: &[String], what: &str, tc: &Toolchain) -> Resul
     Ok(())
 }
 
-/// `PATH` separator: `;` (Windows), `:` (macOS).
+/// `PATH` separator: `;` (Windows), `:` (Linux/macOS).
 fn path_sep() -> char {
-    if env::consts::OS == "macos" {
-        ':'
-    } else {
+    if env::consts::OS == "windows" {
         ';'
+    } else {
+        ':'
     }
 }
 

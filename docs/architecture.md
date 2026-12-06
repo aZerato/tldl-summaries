@@ -344,10 +344,17 @@ C/C++ toolchain (the engines are vendored and compiled locally).
   the runtime PATH (DLLs loaded at boot), then `npm run tauri dev`. A
   `tauri dev` in a bare shell fails (build script without VS env;
   `STATUS_DLL_NOT_FOUND` without the CUDA runtime).
-- **CPU build pinned**: `build.rs` pushes `GGML_CUDA=OFF`
-  explicitly — the CMake cache is sticky; without this flag, a prior
-  `cuda` config would persist and break the link (symbol
-  `ggml_backend_cuda_reg` orphaned).
+- **CPU build pinned**: `build.rs` pins every backend *archive* we do
+  not link `OFF` up front (`GGML_CUDA`/`GGML_METAL`/`GGML_BLAS`/
+  `GGML_VULKAN`), then the `TLDL_GPU` match turns ON exactly the one it
+  links. The Apple ggml defaults (`GGML_METAL`/`GGML_BLAS` ON) would
+  otherwise make the core `ggml-backend-reg.cpp` reference
+  `ggml_backend_*_reg` of archives we never link (undefined symbols at
+  the final link), and the explicit `OFF` also beats a sticky CMake
+  cache from a prior GPU configure in the same build dir.
+  `GGML_ACCELERATE` is left ON (it is not a backend archive): the CPU
+  backend's vDSP, resolved by the Accelerate framework link (build.rs
+  + `tldl_llm_bin.rs`, cf. ci.md “macOS”).
 - `rusqlite` pinned to **0.38** (last with the `bundled` feature):
   SQLite compiled into the app, no system dependency (C1/C2).
 - **Only network dependency** (C4): `reqwest` blocking + rustls (pure
@@ -483,6 +490,7 @@ and `tldl-llm` is **pre-staged** (`cargo build --bin tldl-llm`, bare, then stage
 as `binaries/tldl-llm-<triple>[.exe]` so the app build's `externalBin` check —
 injected via `--config tauri.ci.conf.json` — passes, §5.2). Windows enters the
 VS dev shell to expose
-`cl.exe` / `INCLUDE` / `LIB` to `build.rs` (CMake + Ninja), mirroring the
-local `dev-gpu.ps1`. See **ci.md** for the full rationale and how to change
-the pipeline.
+`cl.exe` / `INCLUDE` / `LIB` to `build.rs` (CMake + **NMake** — the
+default generator; no Ninja, which only the MinGW target uses),
+mirroring the local `dev-gpu.ps1`. See **ci.md** for the full rationale
+and how to change the pipeline.
