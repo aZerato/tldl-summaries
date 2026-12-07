@@ -121,12 +121,14 @@ binary the installers boot but every summary fails (missing LLM).
   build on the arm64 runner, so vDSP is off (the `#[link Accelerate]`
   / `framework=Accelerate` directives are now inert — kept for a
   future vDSP revisit). cf. architecture.md §10 “CPU build pinned”.
-  The **deployment target** is pinned `MACOSX_DEPLOYMENT_TARGET=11.0`
-  (workflow env + `build.rs` → `-DCMAKE_OSX_DEPLOYMENT_TARGET`): the
-  C++ engines use `std::filesystem` (`ggml-backend-dl.cpp`), which
-  needs **10.15+**; Tauri's default is 10.13, so `std::filesystem`
-  would be “unavailable: introduced in macOS 10.15”. It drives rustc
-  (the binary's min) *and* CMake (the C++), kept in sync.
+  The **deployment target** is pinned `11.0`: the C++ engines use
+  `std::filesystem` (`ggml-backend-dl.cpp`), which needs **10.15+**,
+  but Tauri's CLI forces `MACOSX_DEPLOYMENT_TARGET=10.13` (overriding
+  the env for its own `tauri build`, leaking into the build script),
+  so `build.rs` pins the **CMake** target to `11.0` *independently*
+  (`-DCMAKE_OSX_DEPLOYMENT_TARGET=11.0`); the workflow env
+  (`MACOSX_DEPLOYMENT_TARGET=11.0`) drives *bare-cargo* rustc (e.g. the
+  tldl-llm pre-stage). The arm64 build runs on 11.0+ only.
 
 ## Publishing a draft
 
