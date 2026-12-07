@@ -85,13 +85,20 @@ binary the installers boot but every summary fails (missing LLM).
 
 ## Per-target toolchain notes
 
-- **Windows** enters the VS dev shell (`Enter-VsDevShell`) to expose
-  `cl.exe` + `INCLUDE` / `LIB` to `build.rs`, then resolves the **full
-  path to `cl.exe`** from the *in-shell* PATH the dev-shell set up
-  (`Get-Command cl` — version-independent, unlike `vswhere -find '…
-  MSVC\*\bin\HostX64\x64'` which returns nothing on e.g. VS 2026 /
-  18.x) and persists it as `TLDL_CL` (plus `INCLUDE`/`LIB` and the `cl`
-  dir on `PATH`) to the job env. `build.rs` then pins that full path
+- **Windows** — the runner is **pinned `windows-2022`** (VS 2022 /
+  stable MSVC 14.4x): `windows-latest` aliases to a bleeding-edge image
+  (VS 2026 / 18.0 / MSVC 14.52) whose `link.exe` crashes on CMake's
+  trivial "working compiler" test (U1077, return 0x2). The
+  **MSVC toolchain** step is gated on `matrix.os == 'windows-2022'`
+  (so it actually *runs* — a stale `windows-latest` gate skipped it and
+  left `nmake`/`cl` off PATH → "nmake no such file"). It enters the VS
+  dev shell (`Enter-VsDevShell`) to expose `cl.exe` + `INCLUDE`/`LIB`,
+  resolves the **MSVC bin dir** (`vswhere -find '…MSVC\*\bin\
+  HostX64\x64'`, falling back to the dev-shell's `cl` on PATH — that
+  `-find` returns nothing on bleeding-edge images), **validates both
+  `cl.exe` and `nmake.exe` are present** (hard-fails with a clear
+  message otherwise), and persists the **full `cl.exe` path** as
+  `TLDL_CL` + the bin dir on `PATH`. `build.rs` pins that full path
   (`-DCMAKE_C/CXX_COMPILER=$TLDL_CL`) **and** the **NMake** generator,
   so CMake uses the MSVC toolset end-to-end and emits MSVC `*.lib`
   archives. A bare `cl` can resolve to a preinstalled *non-MSVC*
@@ -105,11 +112,14 @@ binary the installers boot but every summary fails (missing LLM).
   `libappindicator3-dev`, `librsvg2-dev`, `patchelf`, `xdg-utils`)
   needed by the Tauri Linux webview, plus `build-essential` (gcc/cc) +
   `cmake` **explicitly** — `build.rs` compiles the C++ engines and must
-  not rely on the image's preinstalled toolchain — and **`libfuse2`**
-  for the AppImage bundle (Tauri runs `linuxdeploy`, itself an AppImage,
-  which *mounts* and needs FUSE — `failed to run linuxdeploy`
-  otherwise). Then builds with `cc`/`gcc` (`Toolchain::Gcc` in
-  `build.rs`, CMake's default `Unix Makefiles`).
+  not rely on the image's preinstalled toolchain. Then builds with
+  `cc`/`gcc` (`Toolchain::Gcc` in `build.rs`, CMake's default
+  `Unix Makefiles`). The **AppImage bundle** runs with
+  `APPIMAGE_EXTRACT_AND_RUN=1`: Tauri invokes `linuxdeploy` (itself an
+  **AppImage**) to produce the `.AppImage`, and AppImages normally
+  *FUSE-mount* to run — GitHub runners have **no `/dev/fuse`** (even
+  with `libfuse2`), so it fails with "failed to run linuxdeploy"; the
+  var makes it *extract* and run instead of mounting.
 - **macOS** uses the preinstalled Xcode CLT (`clang`) + CMake; the
   Apple-Silicon (`aarch64-apple-darwin`) target is installed up front.
   ggml (both engines) is built **pure-CPU**: `GGML_CUDA`/`GGML_METAL`/
