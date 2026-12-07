@@ -97,7 +97,7 @@ jobs:
       # runner shell does not have: enter the VS dev shell here and persist
       # it to later steps.
       - name: MSVC toolchain (Windows)
-        if: matrix.os == 'windows-latest'
+        if: matrix.os == 'windows-2022'
         shell: pwsh
         run: |
           $vsWhere = 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe'
@@ -106,23 +106,29 @@ jobs:
           Enter-VsDevShell -VsInstallPath $vsPath
           Add-Content -Path $env:GITHUB_ENV -Value "INCLUDE=$($env:INCLUDE)"
           Add-Content -Path $env:GITHUB_ENV -Value "LIB=$($env:LIB)"
-          # Resolve the MSVC cl.exe the dev-shell just configured: read it
-          # from the in-shell PATH the dev-shell set up (the *exact* MSVC
-          # compiler), version-independent. `vswhere -find '…MSVC\*\bin\
-          # HostX64\x64'` returns nothing on some images (e.g. VS 2026 /
-          # 18.x), which left `$clDir` null and crashed `Join-Path`.
-          $clExe = (Get-Command cl -ErrorAction SilentlyContinue).Source
-          if (-not $clExe) { $clExe = (Get-Command cl.exe -ErrorAction SilentlyContinue).Source }
-          if (-not $clExe) {
-            Write-Error "cl.exe introuvable dans le dev-shell (VS $($vsPath)) — le build C++ MSVC échouera."
+          # Resolve the MSVC *bin dir* (holds cl.exe AND nmake.exe). Prefer
+          # `vswhere -find` (canonical `MSVC\*\bin\HostX64\x64`; works on VS
+          # 2022), fall back to the dev-shell's `cl` on PATH (vswhere -find
+          # returns nothing on bleeding-edge images, e.g. VS 2026 / 18.x).
+          # Validate nmake is alongside cl: the NMake generator CMake uses
+          # for MSVC builds needs it on the build step's PATH.
+          $msvcBin = $null
+          $found = & $vsWhere -latest -find 'Common7\Tools\VC\Tools\MSVC\*\bin\HostX64\x64' | Select-Object -First 1
+          if ($found -and (Test-Path (Join-Path $found 'cl.exe'))) { $msvcBin = $found }
+          if (-not $msvcBin) {
+            $cl = (Get-Command cl.exe -ErrorAction SilentlyContinue)
+            if ($cl) { $msvcBin = (Split-Path $cl.Source -Parent) }
+          }
+          if (-not $msvcBin -or -not (Test-Path (Join-Path $msvcBin 'cl.exe')) -or -not (Test-Path (Join-Path $msvcBin 'nmake.exe'))) {
+            Write-Error "cl.exe / nmake.exe introuvables (VS $($vsPath)) — le build C++ MSVC (NMake) échouerait. Dir tenté: $($msvcBin)"
             exit 1
           }
           # Full path to MSVC cl.exe: build.rs pins it as CMAKE_C/CXX_COMPILER
-          # (a bare `cl` on the runner can resolve to a preinstalled non-MSVC
-          # compiler -> GNU `libllama.a` -> LNK1143). Its dir goes on PATH so
-          # `find_toolchain` sees cl.exe in the build step.
-          Add-Content -Path $env:GITHUB_ENV -Value "TLDL_CL=$clExe"
-          Add-Content -Path $env:GITHUB_PATH -Value (Split-Path $clExe -Parent)
+          # (a bare `cl` can resolve to a preinstalled non-MSVC compiler ->
+          # GNU `libllama.a` -> LNK1143). The bin dir goes on PATH so both
+          # `find_toolchain` and CMake's NMake generator see cl + nmake.
+          Add-Content -Path $env:GITHUB_ENV -Value "TLDL_CL=$(Join-Path $msvcBin 'cl.exe')"
+          Add-Content -Path $env:GITHUB_PATH -Value $msvcBin
 
       # CMake uses its default generators (NMake / Unix Makefiles) — as
       # locally. No Ninja here (only the MinGW target uses one, and it
@@ -335,6 +341,14 @@ jobs:
       # `--config tauri.ci.conf.json` injects `bundle.externalBin` (merged via
       # `TAURI_CONFIG`); `tldl-llm` is staged, so the build script's check passes.
       - name: Bundle (tauri build)
+        env:
+          # Linux AppImage: the `linuxdeploy` tool is itself an AppImage that
+          # Tauri runs to produce the `.AppImage`. AppImages normally FUSE-
+          # *mount* to run, but GitHub runners have no `/dev/fuse` (even with
+          # libfuse2) -> "failed to run linuxdeploy". `APPIMAGE_EXTRACT_AND_
+          # RUN=1` makes the AppImage *extract* and run instead of mounting.
+          # Inert on Windows/macOS (no AppImage there).
+          APPIMAGE_EXTRACT_AND_RUN: "1"
         run: npm run tauri build -- --config src-tauri/tauri.ci.conf.json ${{ matrix.target }}
 
       # Create/update the single *draft* release and attach this OS's installers.
