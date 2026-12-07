@@ -374,12 +374,14 @@ fn build_llama(
     }
     if *tc == Toolchain::Apple {
         // The C++ engines use `std::filesystem` (ggml-backend-dl.cpp) —
-        // needs macOS 10.15+. Pin the CMake deployment target from the env
-        // (the workflow sets `MACOSX_DEPLOYMENT_TARGET=11.0`, which also
-        // drives rustc via Tauri; the C++ needs it explicitly via CMake,
-        // else it defaults below 10.15 and `std::filesystem` is "unavailable").
-        let dt = env::var("MACOSX_DEPLOYMENT_TARGET").unwrap_or_else(|_| String::from("11.0"));
-        args.push(format!("-DCMAKE_OSX_DEPLOYMENT_TARGET={}", dt));
+        // needs macOS 10.15+. Tauri's CLI forces `MACOSX_DEPLOYMENT_TARGET=
+        // 10.13` (it overrides the workflow env for its own `tauri build`,
+        // and that value leaks into this build script's `env`), which breaks
+        // `std::filesystem` ("introduced in macOS 10.15"); so pin the CMake
+        // deployment target to 11.0 here (arm64 reality) — NOT from the env.
+        // (The workflow env still drives *bare-cargo* rustc, e.g. the
+        // `tldl-llm` pre-stage, where Tauri's default doesn't apply.)
+        args.push(String::from("-DCMAKE_OSX_DEPLOYMENT_TARGET=11.0"));
     }
     run_cmake(&cmake, &args, "configure llama.cpp", tc)?;
 
@@ -659,12 +661,14 @@ fn build_whisper(
     }
     if *tc == Toolchain::Apple {
         // The C++ engines use `std::filesystem` (ggml-backend-dl.cpp) —
-        // needs macOS 10.15+. Pin the CMake deployment target from the env
-        // (the workflow sets `MACOSX_DEPLOYMENT_TARGET=11.0`, which also
-        // drives rustc via Tauri; the C++ needs it explicitly via CMake,
-        // else it defaults below 10.15 and `std::filesystem` is "unavailable").
-        let dt = env::var("MACOSX_DEPLOYMENT_TARGET").unwrap_or_else(|_| String::from("11.0"));
-        args.push(format!("-DCMAKE_OSX_DEPLOYMENT_TARGET={}", dt));
+        // needs macOS 10.15+. Tauri's CLI forces `MACOSX_DEPLOYMENT_TARGET=
+        // 10.13` (it overrides the workflow env for its own `tauri build`,
+        // and that value leaks into this build script's `env`), which breaks
+        // `std::filesystem` ("introduced in macOS 10.15"); so pin the CMake
+        // deployment target to 11.0 here (arm64 reality) — NOT from the env.
+        // (The workflow env still drives *bare-cargo* rustc, e.g. the
+        // `tldl-llm` pre-stage, where Tauri's default doesn't apply.)
+        args.push(String::from("-DCMAKE_OSX_DEPLOYMENT_TARGET=11.0"));
     }
     run_cmake(&cmake, &args, "configure", tc)?;
 

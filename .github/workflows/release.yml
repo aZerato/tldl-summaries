@@ -23,9 +23,11 @@ env:
   # locally) together when upgrading whisper.cpp / llama.cpp. See docs/ci.md.
   WHISPER_SHA: 5922450fbce1ed9d1648babd0d5ac4520055b436
   LLAMA_SHA: 434ddbbc0e30522e897670681e503b797c12b7c1
-  # macOS deployment target. The C++ engines use `std::filesystem` (ggml-
-  # backend-dl.cpp) which needs 10.15+; Tauri's default is 10.13, so pin 11.0.
-  # Drives both rustc (the binary's min) and CMake (build.rs, see below).
+  # macOS deployment target. The C++ engines need `std::filesystem` (10.15+),
+  # but Tauri's CLI forces `10.13` (it overrides this env for its own
+  # `tauri build`, leaking into the build script), so build.rs pins the CMake
+  # target to `11.0` *independently* — this env only drives *bare-cargo* rustc
+  # (e.g. the tldl-llm pre-stage). The arm64 build runs on 11.0+ only.
   MACOSX_DEPLOYMENT_TARGET: "11.0"
 
 jobs:
@@ -36,7 +38,11 @@ jobs:
       matrix:
         include:
           - id: windows
-            os: windows-latest
+            # `windows-latest` aliases to a bleeding-edge image (VS 2026 / 18.0 /
+            # MSVC 14.52) whose `link.exe` crashes (U1077, return 0x2) on CMake's
+            # trivial "working compiler" test — too new/unstable for our build.
+            # Pin `windows-2022` (VS 2022 / stable MSVC 14.4x).
+            os: windows-2022
             target: ''
             triple: x86_64-pc-windows-msvc
             ffmpeg_arch: win64
