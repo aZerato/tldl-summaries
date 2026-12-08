@@ -103,23 +103,31 @@ jobs:
           $vsWhere = 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe'
           $vsPath = & $vsWhere -latest -property installationPath
           Import-Module (Join-Path $vsPath 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll') -Force
-          # Capture the PATH *before* the dev-shell, so we can persist exactly
-          # the dirs it ADDED (the MSVC bin AND the Windows Kits/SDK bin).
-          $before = $env:PATH
           Enter-VsDevShell -VsInstallPath $vsPath
           Add-Content -Path $env:GITHUB_ENV -Value "INCLUDE=$($env:INCLUDE)"
           Add-Content -Path $env:GITHUB_ENV -Value "LIB=$($env:LIB)"
-          # Persist the dev-shell's *added* PATH dirs (MSVC bin + Windows
-          # Kits/SDK bin) to the build step. CMake's NMake generator resolves
-          # `cl`/`nmake`/`rc`/`mt` BY NAME, so all four must be on the step
-          # PATH: adding only the MSVC bin dir left the SDK `rc.exe`/`mt.exe`
-          # (resource compiler / manifest tool) missing -> CMake's "working
-          # compiler" ABI test failed (rc: "The system cannot find the file
-          # specified", link.exe return 0xffffff).
-          $beforeDirs = ($before -split ';' | Where-Object { $_ })
+          # Locate the Windows Kits/SDK x64 bin (holds `rc.exe` + `mt.exe`).
+          # CMake's NMake generator resolves `cl`/`nmake`/`rc`/`mt` BY NAME,
+          # so all four must be on the build step's PATH. We persist ONLY the
+          # x64 MSVC bin + this x64 SDK bin -- NOT the whole dev-shell PATH,
+          # which ALSO contains the X86 MSVC bin: persisting it made NMake
+          # resolve a bare `cl`/`nmake` to the x86 toolset -> the C++ engines
+          # built as x86 .lib -> LNK4272 ("library machine type 'x86'
+          # conflicts with target machine type 'x64'") against the x64 Rust
+          # target. (And persisting only the MSVC bin left the SDK rc/mt
+          # missing -> the "working compiler" ABI test failed.)
+          $sdkBin = $null
+          $fallback = $null
           foreach ($d in ($env:PATH -split ';')) {
-            if ([string]::IsNullOrWhiteSpace($d)) { continue }
-            if ($beforeDirs -notcontains $d) { Add-Content -Path $env:GITHUB_PATH -Value $d }
+            if (-not $d) { continue }
+            if (-not ((Test-Path (Join-Path $d 'rc.exe')) -and (Test-Path (Join-Path $d 'mt.exe')))) { continue }
+            if (-not $fallback) { $fallback = $d }
+            if ($d -match '[\\/]x64$') { $sdkBin = $d; break }
+          }
+          if (-not $sdkBin) { $sdkBin = $fallback }
+          if (-not $sdkBin) {
+            Write-Error "rc.exe / mt.exe (Windows Kits x64) introuvables sur le dev-shell PATH."
+            exit 1
           }
           # Resolve the MSVC *bin dir* (holds cl.exe AND nmake.exe). Prefer
           # `vswhere -find` (canonical `MSVC\*\bin\HostX64\x64`; works on VS
@@ -144,6 +152,7 @@ jobs:
           # `find_toolchain` and CMake's NMake generator see cl + nmake.
           Add-Content -Path $env:GITHUB_ENV -Value "TLDL_CL=$(Join-Path $msvcBin 'cl.exe')"
           Add-Content -Path $env:GITHUB_PATH -Value $msvcBin
+          Add-Content -Path $env:GITHUB_PATH -Value $sdkBin
 
       # CMake uses its default generators (NMake / Unix Makefiles) — as
       # locally. No Ninja here (only the MinGW target uses one, and it
@@ -388,7 +397,14 @@ jobs:
           # with no detail; NO_STRIP skips the strip pass (tauri#14796).
           APPIMAGE_EXTRACT_AND_RUN: "1"
           NO_STRIP: "true"
-        run: npm run tauri build -- --config src-tauri/tauri.ci.conf.json ${{ matrix.target }}
+        # `--verbose`: without it, Tauri swallows linuxdeploy's stderr when the
+        # AppImage fails (bundler log level == Error) -> only the generic
+        # "failed to run linuxdeploy" surfaces, with no detail. `--verbose`
+        # raises the log level so linuxdeploy's output is STREAMED -> the real
+        # error (a missing dependency, a bad library, ...) becomes visible.
+        # Kept for now to diagnose the ubuntu-22.04 AppImage failure; drop it
+        # to quiet the logs once the root cause is fixed.
+        run: npm run tauri build -- --config src-tauri/tauri.ci.conf.json --verbose ${{ matrix.target }}
 
       # Create/update the single *draft* release and attach this OS's installers.
       # `fail-fast: false` keeps the other OS jobs running if one fails.
