@@ -98,11 +98,16 @@ binary the installers boot but every summary fails (missing LLM).
   `-find` returns nothing on bleeding-edge images), **validates both
   `cl.exe` and `nmake.exe` are present** (hard-fails with a clear
   message otherwise), and persists the **full `cl.exe` path** as
-  `TLDL_CL` + **the dev-shell's *added* PATH dirs on `PATH`** (MSVC bin
-  **and** the Windows Kits/SDK bin — CMake's NMake generator resolves
-  `cl`/`nmake`/`rc`/`mt` *by name*, so all four must be on the build
-  step's `PATH`; the SDK `rc.exe`/`mt.exe` were missing when only the
-  MSVC bin was persisted → CMake's "working compiler" ABI test failed:
+  `TLDL_CL` + **exactly two dirs on `PATH`** — the **x64 MSVC bin**
+  (`cl`/`nmake`) and the **x64 Windows Kits/SDK bin** (`rc`/`mt`). CMake's
+  NMake generator resolves `cl`/`nmake`/`rc`/`mt` *by name*, so all four
+  must be on the build step's `PATH`: persisting the dev-shell's *whole*
+  added PATH would also drag in the **X86 MSVC bin**, whose x86
+  `cl`/`nmake` NMake would pick up → the C++ engines built as **x86**
+  `.lib` → `LNK4272` ("library machine type 'x86' conflicts with target
+  machine type 'x64'") against the x64 Rust target. (And persisting only
+  the MSVC bin left the SDK `rc`/`mt` missing → the "working compiler"
+  ABI test failed:
   `rc` "The system cannot find the file specified", `link.exe` return
   `0xffffff`). `build.rs` pins that full path
   (`-DCMAKE_C/CXX_COMPILER=$TLDL_CL`) **and** the **NMake** generator,
@@ -130,7 +135,11 @@ binary the installers boot but every summary fails (missing LLM).
   *bundled* `strip` (binutils 2.35) crashes on the `.relr.dyn` sections
   of modern system libs (glibc ≥ 2.35, RELR) → "failed to run
   linuxdeploy" with no detail; `NO_STRIP` skips the strip pass
-  (upstream tauri-apps/tauri#14796).
+  (upstream tauri-apps/tauri#14796). The **Bundle** step runs with
+  `--verbose`: without it, Tauri *swallows* linuxdeploy's stderr (bundler
+  log level == Error) → only the generic "failed to run linuxdeploy"
+  surfaces; `--verbose` streams it → the real error (a missing
+  dependency, a flaky linuxdeploy download, ...) is visible.
 - **macOS** uses the preinstalled Xcode CLT (`clang`) + CMake; the
   Apple-Silicon (`aarch64-apple-darwin`) target is installed up front.
   ggml (both engines) is built **pure-CPU**: `GGML_CUDA`/`GGML_METAL`/
