@@ -103,9 +103,24 @@ jobs:
           $vsWhere = 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe'
           $vsPath = & $vsWhere -latest -property installationPath
           Import-Module (Join-Path $vsPath 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll') -Force
+          # Capture the PATH *before* the dev-shell, so we can persist exactly
+          # the dirs it ADDED (the MSVC bin AND the Windows Kits/SDK bin).
+          $before = $env:PATH
           Enter-VsDevShell -VsInstallPath $vsPath
           Add-Content -Path $env:GITHUB_ENV -Value "INCLUDE=$($env:INCLUDE)"
           Add-Content -Path $env:GITHUB_ENV -Value "LIB=$($env:LIB)"
+          # Persist the dev-shell's *added* PATH dirs (MSVC bin + Windows
+          # Kits/SDK bin) to the build step. CMake's NMake generator resolves
+          # `cl`/`nmake`/`rc`/`mt` BY NAME, so all four must be on the step
+          # PATH: adding only the MSVC bin dir left the SDK `rc.exe`/`mt.exe`
+          # (resource compiler / manifest tool) missing -> CMake's "working
+          # compiler" ABI test failed (rc: "The system cannot find the file
+          # specified", link.exe return 0xffffff).
+          $beforeDirs = ($before -split ';' | Where-Object { $_ })
+          foreach ($d in ($env:PATH -split ';')) {
+            if ([string]::IsNullOrWhiteSpace($d)) { continue }
+            if ($beforeDirs -notcontains $d) { Add-Content -Path $env:GITHUB_PATH -Value $d }
+          }
           # Resolve the MSVC *bin dir* (holds cl.exe AND nmake.exe). Prefer
           # `vswhere -find` (canonical `MSVC\*\bin\HostX64\x64`; works on VS
           # 2022), fall back to the dev-shell's `cl` on PATH (vswhere -find
@@ -191,12 +206,31 @@ jobs:
             *.zip)    cd "$tmpd" && unzip -q /tmp/ffmpeg.tgz ;;
             *.tar.xz) tar -xf /tmp/ffmpeg.tgz -C "$tmpd" ;;
           esac
+          # BtbN layout (verified on the current release): binaries in bin/,
+          # shared libs NOT next to them —
+          #   win64:   bin/*.exe + all the DLLs in the same bin/
+          #   linux64: bin/{ffmpeg,ffprobe} (RUNPATH=$ORIGIN/../lib) + lib/*.so*
+          # `media.rs` resolves the binaries at `assets/ffmpeg/<triple>/`
+          # (one level deep), so the binaries are staged FLAT in $out and the
+          # libs where each OS loader looks:
+          #   Windows: DLLs next to the exe (the loader finds them itself).
+          #   Linux:   $out/lib, RUNPATH rewritten to $ORIGIN/lib (patchelf —
+          #            same surgery as the macOS step).
           bindir=$(find "$tmpd" -maxdepth 3 -type d -name bin | head -1)
-          cp -v "$bindir/ffmpeg"  "$out/ffmpeg"
-          cp -v "$bindir/ffprobe" "$out/ffprobe"
-          # Prebuilt builds ship their dylibs/dlls alongside (lib/ or in the same folder).
           rootdir=$(dirname "$bindir")
-          if [ -d "$rootdir/lib" ]; then mkdir -p "$out/lib" && cp -R "$rootdir/lib/." "$out/lib/"; fi
+          case "$arch" in
+            win64)
+              cp "$bindir/ffmpeg.exe" "$bindir/ffprobe.exe" "$out/"
+              cp "$bindir"/*.dll "$out/"
+              "$out/ffmpeg.exe" -version
+              ;;
+            linux64)
+              cp "$bindir/ffmpeg" "$bindir/ffprobe" "$out/"
+              mkdir -p "$out/lib" && cp "$rootdir/lib/"*.so* "$out/lib/"
+              patchelf --set-rpath '$ORIGIN/lib' "$out/ffmpeg" "$out/ffprobe"
+              "$out/ffmpeg" -version
+              ;;
+          esac
           echo "FFmpeg staged in $out"
 
       # macOS: BtbN publishes NO macOS builds (verified: none in any release),
@@ -348,7 +382,12 @@ jobs:
           # libfuse2) -> "failed to run linuxdeploy". `APPIMAGE_EXTRACT_AND_
           # RUN=1` makes the AppImage *extract* and run instead of mounting.
           # Inert on Windows/macOS (no AppImage there).
+          # `NO_STRIP=true` is the real fix: linuxdeploy's *bundled* `strip`
+          # (binutils 2.35) crashes on the `.relr.dyn` sections of modern
+          # system libs (glibc >= 2.35, RELR) -> "failed to run linuxdeploy"
+          # with no detail; NO_STRIP skips the strip pass (tauri#14796).
           APPIMAGE_EXTRACT_AND_RUN: "1"
+          NO_STRIP: "true"
         run: npm run tauri build -- --config src-tauri/tauri.ci.conf.json ${{ matrix.target }}
 
       # Create/update the single *draft* release and attach this OS's installers.
