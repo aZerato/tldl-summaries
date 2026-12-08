@@ -129,19 +129,28 @@ jobs:
             Write-Error "rc.exe / mt.exe (Windows Kits x64) introuvables sur le dev-shell PATH."
             exit 1
           }
-          # Resolve the MSVC *bin dir* (holds cl.exe AND nmake.exe). Prefer
-          # `vswhere -find` (canonical `MSVC\*\bin\HostX64\x64`; works on VS
-          # 2022), fall back to the dev-shell's `cl` on PATH (vswhere -find
-          # returns nothing on bleeding-edge images, e.g. VS 2026 / 18.x).
-          # Validate nmake is alongside cl: the NMake generator CMake uses
-          # for MSVC builds needs it on the build step's PATH.
-          $msvcBin = $null
-          $found = & $vsWhere -latest -find 'Common7\Tools\VC\Tools\MSVC\*\bin\HostX64\x64' | Select-Object -First 1
-          if ($found -and (Test-Path (Join-Path $found 'cl.exe'))) { $msvcBin = $found }
-          if (-not $msvcBin) {
-            $cl = (Get-Command cl.exe -ErrorAction SilentlyContinue)
-            if ($cl) { $msvcBin = (Split-Path $cl.Source -Parent) }
+          # Resolve the x64 `cl.exe` BULLETPROOF. A bare `cl` on the dev-shell
+          # PATH can resolve to the X86 toolset (the dev shell puts BOTH the
+          # x64 AND the x86 MSVC bins on PATH); that made CMake/NMake build the
+          # C++ engines as x86 .lib -> LNK4272 against the x64 Rust target. So:
+          # pick the x64 cl EXPLICITLY (verify PE machine == 0x8664), never a
+          # bare `cl`. `vswhere -find` first (canonical x64), else scan every
+          # `cl.exe` on PATH for the x64 one; hard-fail if none is x64.
+          function Get-PeMachine { param([string]$p) $b=[IO.File]::ReadAllBytes($p); $pe=[BitConverter]::ToInt32($b,0x3C); [BitConverter]::ToUInt16($b,$pe+4) }
+          $cl64 = $null
+          $found = & $vsWhere -latest -find 'Common7\Tools\VC\Tools\MSVC\*\bin\HostX64\x64\cl.exe' | Select-Object -First 1
+          if ($found -and (Test-Path $found) -and ((Get-PeMachine $found) -eq 0x8664)) { $cl64 = $found }
+          if (-not $cl64) {
+            foreach ($c in (Get-Command cl.exe -All -ErrorAction SilentlyContinue | Where-Object { $_.CommandType -eq 'Application' })) {
+              if ((Get-PeMachine $c.Source) -eq 0x8664) { $cl64 = $c.Source; break }
+            }
           }
+          if (-not $cl64) {
+            Write-Error "cl.exe x64 (PE machine 0x8664) not found. The C++ MSVC build would emit x86 (LNK4272)."
+            exit 1
+          }
+          $msvcBin = Split-Path $cl64 -Parent
+          Write-Host "MSVC x64 cl: $cl64"
           if (-not $msvcBin -or -not (Test-Path (Join-Path $msvcBin 'cl.exe')) -or -not (Test-Path (Join-Path $msvcBin 'nmake.exe'))) {
             Write-Error "cl.exe / nmake.exe introuvables (VS $($vsPath)) — le build C++ MSVC (NMake) échouerait. Dir tenté: $($msvcBin)"
             exit 1
@@ -405,6 +414,25 @@ jobs:
         # Kept for now to diagnose the ubuntu-22.04 AppImage failure; drop it
         # to quiet the logs once the root cause is fixed.
         run: npm run tauri build -- --config src-tauri/tauri.ci.conf.json --verbose ${{ matrix.target }}
+
+      # [diag] On bundle failure, list the FFmpeg tree AS Tauri LAID IT in the
+      # AppDir (the staged `assets/ffmpeg/...`), to see EXACTLY which
+      # `lib/*.so*` files made it into the AppDir. The linuxdeploy
+      # "Could not find dependency: libX.so.NN" errors point at files that may
+      # or may not be present here; this trichotomises Tauri-copy vs
+      # linuxdeploy-scan. Dropped once the AppImage bundles cleanly.
+      - name: "[diag] AppDir FFmpeg tree (on failure)"
+        if: failure()
+        shell: bash
+        run: |
+          appdir=$(find src-tauri/target/release/bundle/appimage -maxdepth 1 -type d -name '*.AppDir' 2>/dev/null | head -1)
+          if [ -n "$appdir" ]; then
+            echo "=== AppDir: $appdir ==="
+            find "$appdir" -path '*assets/ffmpeg*' \( -name 'ff*' -o -name '*.so*' \) 2>/dev/null | sed "s|$appdir/||" | sort
+            echo "=== (end) ==="
+          else
+            echo "AppDir not found under src-tauri/target/release/bundle/appimage"
+          fi
 
       # Create/update the single *draft* release and attach this OS's installers.
       # `fail-fast: false` keeps the other OS jobs running if one fails.
