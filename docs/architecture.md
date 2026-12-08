@@ -493,7 +493,8 @@ and `tldl-llm` is **pre-staged** (`cargo build --bin tldl-llm`, bare, then stage
 as `binaries/tldl-llm-<triple>[.exe]` so the app build's `externalBin` check —
 injected via `--config tauri.ci.conf.json` — passes, §5.2). Windows enters the
 VS dev shell to expose
-`cl.exe` / `INCLUDE` / `LIB` to `build.rs` (CMake + **NMake** — the
-default generator; no Ninja, which only the MinGW target uses),
+`cl.exe` / `INCLUDE` / `LIB` and **the MSVC + Windows Kits/SDK bin
+dirs on `PATH`** (CMake + **NMake** — the default generator; no Ninja,
+which only the MinGW target uses),
 mirroring the local `dev-gpu.ps1`. See **ci.md** for the full rationale
 and how to change the pipeline.

@@ -98,7 +98,13 @@ binary the installers boot but every summary fails (missing LLM).
   `-find` returns nothing on bleeding-edge images), **validates both
   `cl.exe` and `nmake.exe` are present** (hard-fails with a clear
   message otherwise), and persists the **full `cl.exe` path** as
-  `TLDL_CL` + the bin dir on `PATH`. `build.rs` pins that full path
+  `TLDL_CL` + **the dev-shell's *added* PATH dirs on `PATH`** (MSVC bin
+  **and** the Windows Kits/SDK bin — CMake's NMake generator resolves
+  `cl`/`nmake`/`rc`/`mt` *by name*, so all four must be on the build
+  step's `PATH`; the SDK `rc.exe`/`mt.exe` were missing when only the
+  MSVC bin was persisted → CMake's "working compiler" ABI test failed:
+  `rc` "The system cannot find the file specified", `link.exe` return
+  `0xffffff`). `build.rs` pins that full path
   (`-DCMAKE_C/CXX_COMPILER=$TLDL_CL`) **and** the **NMake** generator,
   so CMake uses the MSVC toolset end-to-end and emits MSVC `*.lib`
   archives. A bare `cl` can resolve to a preinstalled *non-MSVC*
@@ -115,11 +121,16 @@ binary the installers boot but every summary fails (missing LLM).
   not rely on the image's preinstalled toolchain. Then builds with
   `cc`/`gcc` (`Toolchain::Gcc` in `build.rs`, CMake's default
   `Unix Makefiles`). The **AppImage bundle** runs with
-  `APPIMAGE_EXTRACT_AND_RUN=1`: Tauri invokes `linuxdeploy` (itself an
+  `APPIMAGE_EXTRACT_AND_RUN=1` + `NO_STRIP=true`: Tauri invokes
+  `linuxdeploy` (itself an
   **AppImage**) to produce the `.AppImage`, and AppImages normally
   *FUSE-mount* to run — GitHub runners have **no `/dev/fuse`** (even
-  with `libfuse2`), so it fails with "failed to run linuxdeploy"; the
-  var makes it *extract* and run instead of mounting.
+  with `libfuse2`). The var makes it *extract* and run instead of
+  mounting. **`NO_STRIP=true`** is the real fix: linuxdeploy's
+  *bundled* `strip` (binutils 2.35) crashes on the `.relr.dyn` sections
+  of modern system libs (glibc ≥ 2.35, RELR) → "failed to run
+  linuxdeploy" with no detail; `NO_STRIP` skips the strip pass
+  (upstream tauri-apps/tauri#14796).
 - **macOS** uses the preinstalled Xcode CLT (`clang`) + CMake; the
   Apple-Silicon (`aarch64-apple-darwin`) target is installed up front.
   ggml (both engines) is built **pure-CPU**: `GGML_CUDA`/`GGML_METAL`/
@@ -153,10 +164,21 @@ write; **no extra secret** is needed.
 ## FFmpeg source
 
 - **Windows / Linux** — prebuilt from **BtbN/FFmpeg-Builds** (*latest*
-  release), matched per architecture token (`win64` / `linux64`). Dynamic
-  on purpose (no dead links). To pin an exact build, replace the
-  "Fetch FFmpeg" step's *latest* lookup with a fixed asset URL (or tag)
-  per target, and keep it reproducible.
+  release, **shared** builds), matched per architecture token
+  (`win64` / `linux64`); the step picks the first `.zip` / `.tar.xz`
+  asset of that arch (currently `…-gpl-shared`). BtbN layout
+  (verified on the current release): binaries in `bin/`, shared libs
+  **not** next to them — win64: `bin/*.exe` + all the DLLs in the same
+  `bin/`; linux64: `bin/{ffmpeg,ffprobe}` (RUNPATH `$ORIGIN/../lib`)
+  + `lib/*.so*`. `media.rs` resolves the binaries at
+  `assets/ffmpeg/<triple>/` (one level deep), so they are staged
+  **flat** there: Windows copies `ffmpeg.exe` / `ffprobe.exe` + the
+  DLLs side by side (the loader finds DLLs in the exe dir); Linux
+  stages `lib/` next to the binaries, rewrites the RUNPATH to
+  `$ORIGIN/lib` via `patchelf` (same surgery as the macOS step), and
+  smoke-tests `ffmpeg -version`. Dynamic on purpose (no dead links);
+  to pin an exact build, replace the step's *latest* lookup with a
+  fixed asset URL (or tag) per target, and keep it reproducible.
 - **macOS** — BtbN publishes **no** macOS builds (verified: none in any
   release of the repo), so the job installs Homebrew's `ffmpeg@7`
   (pinned major, native arm64 bottle) and stages it self-contained:
