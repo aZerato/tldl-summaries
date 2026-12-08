@@ -92,7 +92,10 @@ binary the installers boot but every summary fails (missing LLM).
   **MSVC toolchain** step is gated on `matrix.os == 'windows-2022'`
   (so it actually *runs* — a stale `windows-latest` gate skipped it and
   left `nmake`/`cl` off PATH → "nmake no such file"). It enters the VS
-  dev shell (`Enter-VsDevShell`) to expose `cl.exe` + `INCLUDE`/`LIB`,
+  dev shell with **`-Arch amd64`** (a bare `Enter-VsDevShell` entered the
+  **x86** environment by default → `LIB=...\lib\x86` + x86 `cl` → the
+  C++ engines built as x86 `.lib` → `LNK4272`), exposing `cl.exe` +
+  `INCLUDE`/`LIB`,
   resolves the **MSVC bin dir** (`vswhere -find '…MSVC\*\bin\
   HostX64\x64'`, falling back to the dev-shell's `cl` on PATH — that
   `-find` returns nothing on bleeding-edge images), **validates both
@@ -173,21 +176,22 @@ write; **no extra secret** is needed.
 ## FFmpeg source
 
 - **Windows / Linux** — prebuilt from **BtbN/FFmpeg-Builds** (*latest*
-  release, **shared** builds), matched per architecture token
-  (`win64` / `linux64`); the step picks the first `.zip` / `.tar.xz`
-  asset of that arch (currently `…-gpl-shared`). BtbN layout
-  (verified on the current release): binaries in `bin/`, shared libs
-  **not** next to them — win64: `bin/*.exe` + all the DLLs in the same
-  `bin/`; linux64: `bin/{ffmpeg,ffprobe}` (RUNPATH `$ORIGIN/../lib`)
-  + `lib/*.so*`. `media.rs` resolves the binaries at
-  `assets/ffmpeg/<triple>/` (one level deep), so they are staged
-  **flat** there: Windows copies `ffmpeg.exe` / `ffprobe.exe` + the
-  DLLs side by side (the loader finds DLLs in the exe dir); Linux
-  stages `lib/` next to the binaries, rewrites the RUNPATH to
-  `$ORIGIN/lib` via `patchelf` (same surgery as the macOS step), and
-  smoke-tests `ffmpeg -version`. Dynamic on purpose (no dead links);
-  to pin an exact build, replace the step's *latest* lookup with a
-  fixed asset URL (or tag) per target, and keep it reproducible.
+  release, **STATIC** builds — the asset WITHOUT `-shared`), matched per
+  architecture token (`win64` / `linux64`). Static = self-contained
+  executables, **no** shared libs (verified on the current release:
+  win64 `bin/` has only `*.exe`, 0 `.dll`; linux64 has `bin/{ffmpeg,
+  ffprobe}` and **no** `lib/` at all). `media.rs` resolves the binaries
+  at `assets/ffmpeg/<triple>/` (one level deep), so they are staged
+  **flat** there (just `ffmpeg`/`ffprobe`[`.exe`], no `lib/`, no
+  `patchelf`), then smoke-tested (`ffmpeg -version`). **Static over
+  shared** because linuxdeploy could not resolve the shared build's
+  *nested* `lib/*.so*` (the `Could not find dependency: libX.so.NN`
+  that blocked the AppImage); static has nothing to resolve beyond
+  system libs (linuxdeploy blacklists them; Windows ships them with the
+  OS). Cost: the executables are large (~170 MB each → ~350 MB staged).
+  Dynamic on purpose (no dead links); to pin an exact build, replace the
+  step's *latest* lookup with a fixed asset URL (or tag) per target, and
+  keep it reproducible.
 - **macOS** — BtbN publishes **no** macOS builds (verified: none in any
   release of the repo), so the job installs Homebrew's `ffmpeg@7`
   (pinned major, native arm64 bottle) and stages it self-contained:
