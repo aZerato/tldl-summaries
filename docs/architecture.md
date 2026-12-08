@@ -492,7 +492,8 @@ downloaded (best-effort; the app falls back to a system FFmpeg on `PATH`),
 and `tldl-llm` is **pre-staged** (`cargo build --bin tldl-llm`, bare, then staged
 as `binaries/tldl-llm-<triple>[.exe]` so the app build's `externalBin` check —
 injected via `--config tauri.ci.conf.json` — passes, §5.2). Windows enters the
-VS dev shell to expose
+VS dev shell **`-Arch amd64`** (a bare entry is **x86** by default → the C++
+engines build as x86 → `LNK4272`) to expose
 `cl.exe` / `INCLUDE` / `LIB` and persists **exactly** the **x64 MSVC bin**
 + the **x64 Windows Kits/SDK bin** on `PATH` (not the whole dev-shell PATH —
 its **X86 MSVC bin** would make CMake's NMake generator build the C++

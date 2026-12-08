@@ -103,7 +103,14 @@ jobs:
           $vsWhere = 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe'
           $vsPath = & $vsWhere -latest -property installationPath
           Import-Module (Join-Path $vsPath 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll') -Force
-          Enter-VsDevShell -VsInstallPath $vsPath
+          # Force the X64 developer shell. A bare `Enter-VsDevShell` (no -Arch)
+          # entered the X86 environment by default on this image -> `cl`/`LIB`/
+          # `INCLUDE` were all x86 (`LIB=...\MSVC\14.44\lib\x86`), so CMake/NMake
+          # built the C++ engines as x86 .lib -> LNK4272 against the x64 Rust
+          # target. `-Arch amd64` loads the x64 Native Tools environment: x64
+          # `cl`, x64 `LIB` (`...\lib\x64`), x64 PATH. Everything downstream
+          # (the x64-cl check below, NMake, the final x64 link) then agrees.
+          Enter-VsDevShell -VsInstallPath $vsPath -Arch amd64
           Add-Content -Path $env:GITHUB_ENV -Value "INCLUDE=$($env:INCLUDE)"
           Add-Content -Path $env:GITHUB_ENV -Value "LIB=$($env:LIB)"
           # Locate the Windows Kits/SDK x64 bin (holds `rc.exe` + `mt.exe`).
@@ -210,7 +217,12 @@ jobs:
           url=$(python3 - /tmp/ff.json "$arch" <<'PY'
           import json, sys
           d = json.load(open(sys.argv[1]))
-          c = [a['browser_download_url'] for a in d['assets'] if f"-{sys.argv[2]}-" in a['name']]
+          # STATIC build: the asset WITHOUT "-shared" (self-contained
+          # executables, no lib/). The shared build's nested lib/*.so* breaks
+          # linuxdeploy's dep resolution ("Could not find dependency:
+          # libX.so.NN"); static has nothing to resolve (only system libs,
+          # which linuxdeploy blacklists / the OS ships).
+          c = [a['browser_download_url'] for a in d['assets'] if f"-{sys.argv[2]}-" in a['name'] and '-shared' not in a['name']]
           print(next((u for u in c if u.endswith('.zip')), next((u for u in c if u.endswith('.tar.xz')), ''), ))
           PY
           )
@@ -224,32 +236,28 @@ jobs:
             *.zip)    cd "$tmpd" && unzip -q /tmp/ffmpeg.tgz ;;
             *.tar.xz) tar -xf /tmp/ffmpeg.tgz -C "$tmpd" ;;
           esac
-          # BtbN layout (verified on the current release): binaries in bin/,
-          # shared libs NOT next to them —
-          #   win64:   bin/*.exe + all the DLLs in the same bin/
-          #   linux64: bin/{ffmpeg,ffprobe} (RUNPATH=$ORIGIN/../lib) + lib/*.so*
-          # `media.rs` resolves the binaries at `assets/ffmpeg/<triple>/`
-          # (one level deep), so the binaries are staged FLAT in $out and the
-          # libs where each OS loader looks:
-          #   Windows: DLLs next to the exe (the loader finds them itself).
-          #   Linux:   $out/lib, RUNPATH rewritten to $ORIGIN/lib (patchelf —
-          #            same surgery as the macOS step).
+          # STATIC FFmpeg: self-contained executables, NO shared libs (no
+          # lib/, no DLLs — verified on the current release: win64 bin has
+          # only *.exe, linux64 has no lib/ at all). `media.rs` resolves the
+          # binaries at `assets/ffmpeg/<triple>/` (one level deep), so they
+          # are staged FLAT in $out. No patchelf / RUNPATH needed: at runtime
+          # they need only SYSTEM libs (libc/libm/libstdc++), which
+          # linuxdeploy blacklists (assumed on the target) and Windows ships
+          # with the OS -> the AppImage bundles just the two executables and
+          # there is nothing for linuxdeploy to resolve (the shared build's
+          # nested lib/*.so* is exactly what broke it).
           bindir=$(find "$tmpd" -maxdepth 3 -type d -name bin | head -1)
-          rootdir=$(dirname "$bindir")
           case "$arch" in
             win64)
               cp "$bindir/ffmpeg.exe" "$bindir/ffprobe.exe" "$out/"
-              cp "$bindir"/*.dll "$out/"
               "$out/ffmpeg.exe" -version
               ;;
             linux64)
               cp "$bindir/ffmpeg" "$bindir/ffprobe" "$out/"
-              mkdir -p "$out/lib" && cp "$rootdir/lib/"*.so* "$out/lib/"
-              patchelf --set-rpath '$ORIGIN/lib' "$out/ffmpeg" "$out/ffprobe"
               "$out/ffmpeg" -version
               ;;
           esac
-          echo "FFmpeg staged in $out"
+          echo "FFmpeg (static) staged in $out"
 
       # macOS: BtbN publishes NO macOS builds (verified: none in any release),
       # so FFmpeg comes from Homebrew instead (`ffmpeg@7` = pinned major). It is
@@ -415,14 +423,13 @@ jobs:
         # to quiet the logs once the root cause is fixed.
         run: npm run tauri build -- --config src-tauri/tauri.ci.conf.json --verbose ${{ matrix.target }}
 
-      # [diag] On bundle failure, list the FFmpeg tree AS Tauri LAID IT in the
-      # AppDir (the staged `assets/ffmpeg/...`), to see EXACTLY which
-      # `lib/*.so*` files made it into the AppDir. The linuxdeploy
-      # "Could not find dependency: libX.so.NN" errors point at files that may
-      # or may not be present here; this trichotomises Tauri-copy vs
-      # linuxdeploy-scan. Dropped once the AppImage bundles cleanly.
-      - name: "[diag] AppDir FFmpeg tree (on failure)"
-        if: failure()
+      # [diag] On a LINUX bundle failure, list the FFmpeg tree AS Tauri LAID IT
+      # in the AppDir (the staged `assets/ffmpeg/...`), to see EXACTLY what
+      # landed there. Linux-only (a Windows/macOS failure has no AppDir).
+      # Safety net now that FFmpeg is STATIC (no lib/*.so* to resolve); drop it
+      # once the AppImage bundles cleanly for a couple of runs.
+      - name: "[diag] AppDir FFmpeg tree (on Linux failure)"
+        if: failure() && matrix.os == 'ubuntu-22.04'
         shell: bash
         run: |
           appdir=$(find src-tauri/target/release/bundle/appimage -maxdepth 1 -type d -name '*.AppDir' 2>/dev/null | head -1)
