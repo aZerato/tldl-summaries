@@ -51,37 +51,31 @@ reproducible:
 - **ONNX Runtime** is committed under `assets/onnxruntime/<target>/`; the
   app **models** are not part of the bundle (opt-in at runtime, F11).
 
-## `tldl-llm` is shipped via `externalBin`
+## `tldl-llm` is auto-bundled (a `[[bin]]`)
 
 `llm/mod.rs` spawns `tldl-llm` **next to the executable** (§5.2). To ship it
-in a release bundle, it is bundled via `bundle.externalBin`. But `tauri_build`
-**verifies and copies** `externalBin` on every cargo build — so it must be
-staged *before* the app build, yet it is itself built by cargo. Two things
-keep this from breaking local builds:
+in a release bundle, `tldl-llm` is a **`[[bin]]` target** of the `tldl`
+package (`src/tldl_llm_bin.rs`): the app build's `cargo build --bins`
+compiles it into `target/`, and the Tauri bundler ships it next to the main
+exe (the app finds it "next to the executable" as usual). No staging, no
+`bundle.externalBin`.
 
-- **`externalBin` is CI-injected, not in the shared config.** It lives only in
-  `src-tauri/tauri.ci.conf.json`, merged in by the Tauri CLI via
-  `--config src-tauri/tauri.ci.conf.json` (the CLI sets `TAURI_CONFIG`, which
-  `tauri_build` merges). A bare local `cargo build`/`test`/`tauri build` has no
-  `externalBin` → no check → unaffected. Locally, `tldl-llm` is just a cargo
-  sibling of the app (`target/<profile>/tldl-llm`), found "next to the
-  executable" as usual.
-- **The CI pre-stages it.** Order in the workflow:
-  1. `cargo build --release --bin tldl-llm` — bare cargo (no `externalBin`),
-     builds `tldl-llm` + the C engines → `target/release/tldl-llm[.exe]`.
-  2. Stage: `cp target/release/tldl-llm[.exe]` →
-     `src-tauri/binaries/tldl-llm-<target-triple>[.exe]`.
-  3. `tauri build --config src-tauri/tauri.ci.conf.json` — the app's cargo
-     build now has `externalBin` (via `TAURI_CONFIG`); `binaries/tldl-llm-<triple>`
-     exists, so the check passes and the bundle ships it.
+It is **not** a `bundle.externalBin` on purpose. `externalBin` and the
+auto-detected `[[bin]]` both install the same `tldl-llm.exe`; listing it in
+*both* registers it a **second** time → WiX **ICE30** ("The target file
+`tldl-llm.exe` is installed … by two different components … `tldl_llm.exe`
+and `tldl_llm`. This breaks component reference counting") at `light.exe`.
+Keeping it a plain `[[bin]]` (bundled **once**, by auto-detection) is the fix
+(Tauri #14681 / the `wix_identifier` fix only makes each `@Id` legal, it does
+not de-duplicate).
 
-Tauri resolves `externalBin` (`["binaries/tldl-llm"]`) by **name-suffix**
-convention: for target `T` it looks for `binaries/tldl-llm-T[.ext]` in one
-shared `binaries/` dir — the triple goes in the *file name*, not the path
-(`{{target_triple}}` is **not** a Tauri placeholder). `src-tauri/binaries/`
-is gitignored (rebuilt each run). Without the pre-stage the app build dies at
-the `externalBin` check (the file does not exist yet); without the shipped
-binary the installers boot but every summary fails (missing LLM).
+The two **dev** tools (`tldl-manifest`, `tldl-e2e`) are also `[[bin]]`
+targets, so by default the bundler would ship them too. They are
+`required-features = ["dev-tools"]`, so a release `tauri build` (feature
+**off**) **neither builds nor bundles** them — every installer ships only
+`tldl` + `tldl-llm`. Locally, build/run them with
+`cargo build/run --features dev-tools --bin tldl-<tool>`
+(architecture.md §10.2).
 
 ## Per-target toolchain notes
 
@@ -160,8 +154,9 @@ binary the installers boot but every summary fails (missing LLM).
   the env for its own `tauri build`, leaking into the build script),
   so `build.rs` pins the **CMake** target to `11.0` *independently*
   (`-DCMAKE_OSX_DEPLOYMENT_TARGET=11.0`); the workflow env
-  (`MACOSX_DEPLOYMENT_TARGET=11.0`) drives *bare-cargo* rustc (e.g. the
-  tldl-llm pre-stage). The arm64 build runs on 11.0+ only.
+  (`MACOSX_DEPLOYMENT_TARGET=11.0`) drives *bare-cargo* rustc — inert in CI
+  now that the `tldl-llm` pre-stage is gone (it still drives a local
+  `cargo build`). The arm64 build runs on 11.0+ only.
 
 ## Publishing a draft
 

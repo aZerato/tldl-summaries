@@ -78,11 +78,14 @@ fn gpu_from_env() -> Result<Gpu, String> {
 }
 
 fn main() {
-    // Tauri context (icons, capabilities, ...) — leave in place. Note:
-    // `tauri_build` also verifies + copies `bundle.externalBin`; that key is
-    // NOT in the shared `tauri.conf.json` (it would make every bare `cargo
-    // build`/`test` require a staged `tldl-llm`) — it is injected in CI via
-    // `--config tauri.ci.conf.json` (merged in through `TAURI_CONFIG`).
+    // Tauri context (icons, capabilities, ...) — leave in place. `tldl-llm`
+    // is a `[[bin]]` target (src/tldl_llm_bin.rs), auto-bundled: the app
+    // build's `cargo build --bins` compiles it into `target/`, and the bundler
+    // ships it next to the main exe (the app spawns `tldl-llm` there). It is
+    // NOT a `bundle.externalBin` (that would register it a second time -> WiX
+    // ICE30). The dev tools (`tldl-manifest`, `tldl-e2e`) are
+    // `required-features=["dev-tools"]`, so a release build (feature off)
+    // skips them — the installer ships only `tldl` + `tldl-llm`.
     tauri_build::build();
 
     // F10: gate of the GPU backend (`TLDL_GPU` variable, default `cpu`).
@@ -379,8 +382,9 @@ fn build_llama(
         // and that value leaks into this build script's `env`), which breaks
         // `std::filesystem` ("introduced in macOS 10.15"); so pin the CMake
         // deployment target to 11.0 here (arm64 reality) — NOT from the env.
-        // (The workflow env still drives *bare-cargo* rustc, e.g. the
-        // `tldl-llm` pre-stage, where Tauri's default doesn't apply.)
+        // (The workflow env still drives *bare-cargo* rustc — inert in CI now
+        // that the `tldl-llm` pre-stage is gone; it drives a local `cargo
+        // build`.)
         args.push(String::from("-DCMAKE_OSX_DEPLOYMENT_TARGET=11.0"));
     }
     run_cmake(&cmake, &args, "configure llama.cpp", tc)?;
@@ -666,8 +670,9 @@ fn build_whisper(
         // and that value leaks into this build script's `env`), which breaks
         // `std::filesystem` ("introduced in macOS 10.15"); so pin the CMake
         // deployment target to 11.0 here (arm64 reality) — NOT from the env.
-        // (The workflow env still drives *bare-cargo* rustc, e.g. the
-        // `tldl-llm` pre-stage, where Tauri's default doesn't apply.)
+        // (The workflow env still drives *bare-cargo* rustc — inert in CI now
+        // that the `tldl-llm` pre-stage is gone; it drives a local `cargo
+        // build`.)
         args.push(String::from("-DCMAKE_OSX_DEPLOYMENT_TARGET=11.0"));
     }
     run_cmake(&cmake, &args, "configure", tc)?;

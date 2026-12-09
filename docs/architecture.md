@@ -45,7 +45,6 @@ tldl-summaries/
 ├─ src-tauri/                 # noyau Rust
 │  ├─ build.rs                # CMake (whisper.cpp + llama.cpp) + shims C
 │  ├─ c/                      # shims C (API plate)
-│  ├─ binaries/               # tldl-llm staged by CI for externalBin (gitignored)
 │  └─ src/
 │     ├─ tldl_llm_bin.rs     # binaire tldl-llm (moteur LLM, §5.2)
 │     ├─ engine.rs           # moteur llama.cpp (FFI) — compilé par tldl-llm seul
@@ -158,15 +157,15 @@ never concurrent (§5).
   temporary file, progress on stderr (`tldl-progress <produced> <max>`),
   output on stdout. The binary looks for `tldl-llm.exe` next to
   the executable (or `TLDL_LLM_BIN`).
-- **Release packaging**: `tldl-llm` is a separate cargo binary; releases ship
-  it next to the app via `bundle.externalBin` (Tauri resolves
-  `binaries/tldl-llm-<triple>[.exe]`). `externalBin` is **not** in the shared
-  `tauri.conf.json` (that would make every bare `cargo build`/`test` require a
-  staged `tldl-llm`); it is injected in CI via
-  `--config src-tauri/tauri.ci.conf.json` (merged through `TAURI_CONFIG`). The
-  CI **pre-stages** it: `cargo build --bin tldl-llm` (bare, no `externalBin`),
-  stage, then `tauri build` (the `externalBin` check now passes). Without it
-  the installers boot but every summary fails (cf. ci.md).
+- **Release packaging**: `tldl-llm` is a **`[[bin]]`** of the `tldl` package,
+  so releases auto-bundle it: the app build's `cargo build --bins` compiles it
+  into `target/`, and the bundler ships it next to the main exe (the app finds
+  it "next to the executable"). It is **not** a `bundle.externalBin` — listing
+  it there *as well* would register it a second time → WiX **ICE30** ("two
+  components own `tldl-llm.exe`", breaks component reference counting) at
+  `light.exe`. The dev tools (`tldl-manifest`, `tldl-e2e`) are
+  `required-features=["dev-tools"]`, so a release build skips them — the
+  installer ships only `tldl` + `tldl-llm` (§10.2 / §10.3; cf. ci.md).
 - **Degradation**: any LLM error (startup, loading, context,
   crash) does not lose the transcription → banner
   (`PipelineOutput.summary_error`).
@@ -383,7 +382,9 @@ C/C++ toolchain (the engines are vendored and compiled locally).
 The test binary being unusable on the GNU target (0xC0000139),
 E2E validation goes through a dedicated `tldl-e2e` binary (`src/tldl_e2e.rs`):
 it only links `tldl_lib::pipeline` (neither the Tauri shell nor `rfd`) and
-loads without the v6 manifest.
+loads without the v6 manifest. It is a `[[bin]]` gated behind
+`required-features = ["dev-tools"]` (a release build never bundles it — §5.2);
+build/run it locally with `cargo run --features dev-tools --bin tldl-e2e <…>`.
 
 ```
 tldl-e2e <fichier_média> [dossier_ffmpeg]     # pipeline complet (F3)
@@ -448,7 +449,9 @@ Modes:
 > diagnostic/patch of the PE manifest of a Windows binary (checks v6,
 > `dump` of the `.rsrc` tree). Out of the critical path — do not
 > invoke it on a functional binary (the `patch` mode has demonstrated its
-> limits on the GNU target).
+> limits on the GNU target). Like `tldl-e2e`, it is
+> `required-features = ["dev-tools"]`: build/run it with
+> `cargo run --features dev-tools --bin tldl-manifest <…>`.
 
 ### 10.3 macOS — Apple Silicon (`aarch64-apple-darwin`)
 
@@ -489,9 +492,10 @@ manually (see ci.md).
 The build is self-contained in CI: `vendor/` (whisper.cpp + llama.cpp) is
 cloned at the pinned SHAs (workflow `env`), the per-target **FFmpeg** is
 downloaded (best-effort; the app falls back to a system FFmpeg on `PATH`),
-and `tldl-llm` is **pre-staged** (`cargo build --bin tldl-llm`, bare, then staged
-as `binaries/tldl-llm-<triple>[.exe]` so the app build's `externalBin` check —
-injected via `--config tauri.ci.conf.json` — passes, §5.2). Windows enters the
+and `tldl-llm` is **auto-bundled** as a `[[bin]]` (the app build's
+`cargo build --bins` compiles it; the bundler ships it next to the main
+exe — §5.2; the two dev tools are `required-features=["dev-tools"]`, so a
+release build does not bundle them). Windows enters the
 VS dev shell **`-Arch amd64`** (a bare entry is **x86** by default → the C++
 engines build as x86 → `LNK4272`) to expose
 `cl.exe` / `INCLUDE` / `LIB` and persists **exactly** the **x64 MSVC bin**

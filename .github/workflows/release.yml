@@ -4,10 +4,11 @@
 #   - `vendor/` (whisper.cpp + llama.cpp) and the bundled FFmpeg are NOT committed;
 #     they are fetched here (pinned SHAs / prebuilt per-OS / Homebrew on macOS)
 #     so the public repo stays lean.
-#   - `tldl-llm` (the LLM engine, a separate cargo binary the app spawns at runtime)
-#     is built FIRST (bare `cargo`, no `externalBin` in play), staged as
-#     `src-tauri/binaries/tldl-llm-<triple>[.exe]`, and shipped via `bundle.externalBin`
-#     (CI-injected via `--config tauri.ci.conf.json`); the app build's check passes.
+#   - `tldl-llm` (the LLM engine, a `[[bin]]` the app spawns at runtime) is
+#     auto-bundled: the app build's `cargo build --bins` compiles it in
+#     `target/`, and the bundler ships it next to the main exe. The two dev
+#     tools (`tldl-manifest`, `tldl-e2e`) are `required-features=["dev-tools"]`,
+#     so a release build skips them (the installer ships only `tldl` + `tldl-llm`).
 #   - Draft mode: the release is created as a *draft* — review it, then publish manually.
 name: Release
 
@@ -27,7 +28,8 @@ env:
   # but Tauri's CLI forces `10.13` (it overrides this env for its own
   # `tauri build`, leaking into the build script), so build.rs pins the CMake
   # target to `11.0` *independently* — this env only drives *bare-cargo* rustc
-  # (e.g. the tldl-llm pre-stage). The arm64 build runs on 11.0+ only.
+  # (inert in CI now that the `tldl-llm` pre-stage is gone; it still drives a
+  # local `cargo build`). The arm64 build runs on 11.0+ only.
   MACOSX_DEPLOYMENT_TARGET: "11.0"
 
 jobs:
@@ -46,7 +48,6 @@ jobs:
             target: ''
             triple: x86_64-pc-windows-msvc
             ffmpeg_arch: win64
-            llm_ext: '.exe'
             files: |
               src-tauri/target/bundle/nsis/*
               src-tauri/target/bundle/wix/*
@@ -55,7 +56,6 @@ jobs:
             target: ''
             triple: x86_64-unknown-linux-gnu
             ffmpeg_arch: linux64
-            llm_ext: ''
             files: |
               src-tauri/target/bundle/appimage/*
           # macOS is built for the *host* arch (Apple Silicon) only: build.rs
@@ -65,7 +65,6 @@ jobs:
             os: macos-latest
             target: '--target aarch64-apple-darwin'
             triple: aarch64-apple-darwin
-            llm_ext: ''
             files: |
               src-tauri/target/bundle/dmg/*
 
@@ -211,7 +210,11 @@ jobs:
         run: |
           set -e
           arch="${{ matrix.ffmpeg_arch }}"
-          out="assets/ffmpeg/${{ matrix.triple }}"
+          # ABSOLUTE: the unzip below does `cd "$tmpd"`, which would re-root a
+          # relative `out` under the temp dir -> `cp: … is not a directory`
+          # (the .zip/Windows case). `.tar.xz`/Linux didn't hit it (`tar -C`
+          # keeps the CWD). `$(pwd)` is the repo root at this point.
+          out="$(pwd)/assets/ffmpeg/${{ matrix.triple }}"
           mkdir -p "$out"
           curl -sL https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/latest -o /tmp/ff.json
           url=$(python3 - /tmp/ff.json "$arch" <<'PY'
@@ -376,30 +379,18 @@ jobs:
       - name: Install frontend deps
         run: npm ci
 
-      # `tldl-llm` is a separate cargo binary the app spawns at runtime. The release
-      # bundle ships it via `bundle.externalBin` (CI-injected, see tauri.ci.conf.json),
-      # which `tauri_build` verifies + copies — so it must be staged BEFORE the app
-      # build. Build it FIRST (bare `cargo`, no `externalBin` in play, so the build
-      # script does not check for a not-yet-staged file); `tldl-llm` only needs the
-      # C engines.
-      - name: Build tldl-llm (pre-stage)
-        working-directory: src-tauri
-        run: cargo build --release --bin tldl-llm
-
-      # The app spawns `tldl-llm` next to the executable; stage it where
-      # `bundle.externalBin` (tauri.ci.conf.json) expects it. Tauri looks for
-      # `binaries/<name>-<target-triple>[.ext]` in ONE shared `binaries/` dir.
-      - name: Stage tldl-llm (externalBin)
-        shell: bash
-        run: |
-          set -e
-          mkdir -p "src-tauri/binaries"
-          cp "src-tauri/target/release/tldl-llm${{ matrix.llm_ext }}" \
-             "src-tauri/binaries/tldl-llm-${{ matrix.triple }}${{ matrix.llm_ext }}"
+      # `tldl-llm` is a `[[bin]]` target (src/tldl_llm_bin.rs), so the app build's
+      # `cargo build --bins` compiles it into `target/` and the Tauri bundler ships
+      # it next to the main exe — NO pre-stage, NO `bundle.externalBin`. (Putting it
+      # in `externalBin` *as well* would register it a SECOND time as an external
+      # binary -> WiX ICE30: "two components own tldl-llm.exe".) The dev tools
+      # (`tldl-manifest`, `tldl-e2e`) are `required-features=["dev-tools"]` -> a
+      # release build (feature off) neither builds nor bundles them.
 
       # Frontend (`beforeBuildCommand: npm run build`) + app cargo build + bundle.
-      # `--config tauri.ci.conf.json` injects `bundle.externalBin` (merged via
-      # `TAURI_CONFIG`); `tldl-llm` is staged, so the build script's check passes.
+      # `cargo build --bins` compiles `tldl` + `tldl-llm` (both `[[bin]]`); the
+      # bundler ships `tldl-llm` next to the main exe (auto-bundled — see the
+      # note above; no `--config` / no `bundle.externalBin`).
       - name: Bundle (tauri build)
         env:
           # Linux AppImage: the `linuxdeploy` tool is itself an AppImage that
@@ -421,7 +412,7 @@ jobs:
         # error (a missing dependency, a bad library, ...) becomes visible.
         # Kept for now to diagnose the ubuntu-22.04 AppImage failure; drop it
         # to quiet the logs once the root cause is fixed.
-        run: npm run tauri build -- --config src-tauri/tauri.ci.conf.json --verbose ${{ matrix.target }}
+        run: npm run tauri build -- --verbose ${{ matrix.target }}
 
       # [diag] On a LINUX bundle failure, list the FFmpeg tree AS Tauri LAID IT
       # in the AppDir (the staged `assets/ffmpeg/...`), to see EXACTLY what
