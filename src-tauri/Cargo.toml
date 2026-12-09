@@ -15,6 +15,10 @@ crate-type = ["lib"]
 [[bin]]
 name = "tldl-manifest"
 path = "src/manifest_tool.rs"
+# `required-features`: a release `tauri build` (feature off) neither builds nor
+# bundles it — the installer ships only `tldl` + `tldl-llm`. Build/run it
+# locally with `--features dev-tools` (docs/architecture.md §10.2).
+required-features = ["dev-tools"]
 
 # E2E (F3) run outside the app: links only `tldl_lib::pipeline`
 # (neither Tauri nor `rfd`), working around the test binary that dies
@@ -22,6 +26,10 @@ path = "src/manifest_tool.rs"
 [[bin]]
 name = "tldl-e2e"
 path = "src/tldl_e2e.rs"
+# `required-features`: a release `tauri build` (feature off) neither builds nor
+# bundles it. Build/run it locally with `--features dev-tools`
+# (docs/architecture.md §10.2).
+required-features = ["dev-tools"]
 
 # LLM engine (llama.cpp b10884) in a dedicated process: the app and this
 # binary CANNOT share a binary — whisper.cpp's ggml and llama.cpp's ggml
@@ -29,6 +37,13 @@ path = "src/tldl_e2e.rs"
 [[bin]]
 name = "tldl-llm"
 path = "src/tldl_llm_bin.rs"
+
+# `dev-tools` marker feature: `tldl-manifest` and `tldl-e2e` are
+# `required-features = ["dev-tools"]`, so a release build (feature off) skips
+# them — the installer ships only `tldl` + `tldl-llm`. Locally, `cargo
+# build/run --features dev-tools` to compile/run them (docs/architecture.md).
+[features]
+dev-tools = []
 
 [lints.rust]
 # Cfgs emitted by build.rs per the TLDL_GPU variable (F10): they drive
