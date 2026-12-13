@@ -55,11 +55,11 @@ jobs:
             target: ''
             triple: x86_64-pc-windows-msvc
             ffmpeg_arch: win64
+            # WiX/MSI lands in `bundle/msi/` (Tauri's `WIX_OUTPUT_FOLDER_NAME`),
+            # NOT `bundle/wix/` — `wix/` is only light.exe's working dir; the
+            # final `.msi` is renamed into `msi/`.
             files: |
               src-tauri/target/release/bundle/nsis/*
-              # WiX/MSI lands in `bundle/msi/` (Tauri's `WIX_OUTPUT_FOLDER_NAME`),
-              # NOT `bundle/wix/` — `wix/` is only the *working* dir light.exe
-              # builds in; the final `.msi` is renamed into `msi/`.
               src-tauri/target/release/bundle/msi/*
           - id: linux
             os: ubuntu-22.04
@@ -249,7 +249,17 @@ jobs:
           curl -sL -o /tmp/ffmpeg.tgz "$url"
           tmpd=$(mktemp -d)
           case "$url" in
-            *.zip)    cd "$tmpd" && unzip -q /tmp/ffmpeg.tgz ;;
+            *.zip)
+              cd "$tmpd"
+              # `unzip` is not guaranteed on the runner's bash (its absence is
+              # an exit 127); fall back to CPython's stdlib extractor —
+              # `python3` is proven present (the "Read app version" step).
+              if command -v unzip >/dev/null 2>&1; then
+                unzip -q /tmp/ffmpeg.tgz
+              else
+                python3 -m zipfile -e /tmp/ffmpeg.tgz "$tmpd"
+              fi
+              ;;
             *.tar.xz) tar -xf /tmp/ffmpeg.tgz -C "$tmpd" ;;
           esac
           # STATIC FFmpeg: self-contained executables, NO shared libs (no
@@ -366,6 +376,14 @@ jobs:
           for f in "$out/lib/"*; do
             [ -e "$f" ] || continue
             [ -L "$f" ] && continue
+            # Also rewrite the dylib's OWN install name (LC_ID_DYLIB): Homebrew
+            # sets it to an absolute /opt/homebrew path. `-change` (above) only
+            # rewrites references *inside other files*; `otool -L` prints a
+            # file's own install name as its first line, so the
+            # self-containment grep below flagged every staged dylib. Setting
+            # the id to @executable_path/lib/<soname> makes the closure
+            # genuinely self-contained.
+            install_name_tool -id "@executable_path/lib/$(basename "$f")" "$f"
             rewrite_refs "$f"
           done
           # Self-containment: no staged file may still point at /opt/homebrew
@@ -377,7 +395,8 @@ jobs:
             [ -e "$f" ] || continue
             [ -L "$f" ] && continue
             if otool -L "$f" | grep -q '/opt/homebrew'; then
-              echo "::error::FFmpeg : '$f' reference encore /opt/homebrew — staging non autonome."
+              echo "::error::FFmpeg : '$f' reference encore /opt/homebrew — staging non autonome:"
+              otool -L "$f" | grep '/opt/homebrew'
               leftover=1
             fi
           done
