@@ -205,7 +205,9 @@ write; **no extra secret** is needed.
 
 The per-OS upload stays in each matrix job (the softprops pattern: each job
 appends *its* installers to the shared draft — the action reuses the
-existing release for the tag and deduplicates stray drafts). A single
+existing release for the tag, deduplicates stray drafts, and **deletes +
+re-uploads** any asset whose name it is about to upload, so a re-run
+refreshes the draft in place instead of accumulating duplicates). A single
 `needs: [build]` release job would force an artifact upload/download dance
 per OS for no extra safety, so it is deliberately not used.
 
@@ -227,7 +229,9 @@ per OS for no extra safety, so it is deliberately not used.
   OS). Cost: the executables are large (~170 MB each → ~350 MB staged).
   Dynamic on purpose (no dead links); to pin an exact build, replace the
   step's *latest* lookup with a fixed asset URL (or tag) per target, and
-  keep it reproducible.
+  keep it reproducible. Extraction is `unzip` when present, else
+  `python3 -m zipfile` — `unzip` is not guaranteed on the runner's bash
+  (its absence is an exit 127 on the step).
 - **macOS** — BtbN publishes **no** macOS builds (verified: none in any
   release of the repo), so the job installs Homebrew's `ffmpeg@7`
   (pinned major, native arm64 bottle) and stages it self-contained:
@@ -240,7 +244,12 @@ per OS for no extra safety, so it is deliberately not used.
   install name REWRITTEN to `@executable_path/lib/<soname>` via
   `install_name_tool -change` — Homebrew's install names are absolute
   (`/opt/homebrew/opt/...`) and would only resolve on a Homebrew host,
-  so the rewrite is mandatory (an `@rpath` add alone would not suffice).
+  so the rewrite is mandatory (an `@rpath` add alone would not suffice) —
+  and each dylib's **own** install name (LC_ID_DYLIB) is likewise
+  rewritten with `install_name_tool -id`: `-change` only rewrites
+  references *inside other files*, while `otool -L` prints a file's own
+  install name as its first line, which the self-containment grep below
+  would otherwise flag on **every** staged dylib.
   `lib/` is a sibling of `ffmpeg`/`ffprobe`, so `@executable_path` =
   their dir; no rpath and no `DYLD_LIBRARY_PATH` (`media.rs`). A
   self-containment check then fails the step if any `/opt/homebrew`
