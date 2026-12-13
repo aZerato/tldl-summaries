@@ -57,7 +57,10 @@ jobs:
             ffmpeg_arch: win64
             files: |
               src-tauri/target/release/bundle/nsis/*
-              src-tauri/target/release/bundle/wix/*
+              # WiX/MSI lands in `bundle/msi/` (Tauri's `WIX_OUTPUT_FOLDER_NAME`),
+              # NOT `bundle/wix/` — `wix/` is only the *working* dir light.exe
+              # builds in; the final `.msi` is renamed into `msi/`.
+              src-tauri/target/release/bundle/msi/*
           - id: linux
             os: ubuntu-22.04
             target: ''

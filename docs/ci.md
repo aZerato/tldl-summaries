@@ -39,10 +39,15 @@ segment **only** when the build is cross-targeted via `--target <triple>`
 (macOS: `aarch64-apple-darwin`). Windows / Linux build for the **native**
 target (`target: ''`) → `target/release/bundle/…`; macOS →
 `target/aarch64-apple-darwin/release/bundle/…`. `matrix.files` MUST mirror
-that. The old `target/bundle/…` (no `release/`) matched **nothing** → the
-jobs went green but the draft came out with **zero assets** (silent empty
-draft). The upload step now runs with `fail_on_unmatched_files: true`, so a
-path mismatch fails the job loudly instead of shipping an empty draft.
+that. Installers are grouped into per-format subfolders — NSIS →
+`bundle/nsis/`, WiX/MSI → `bundle/msi/` (Tauri's `WIX_OUTPUT_FOLDER_NAME`;
+**not** `bundle/wix/`, which is only light.exe's *working* dir — the final
+`.msi` is renamed out of it), AppImage → `bundle/appimage/`, dmg →
+`bundle/dmg/` — and `matrix.files` must glob the real `<format>/` dir. The
+old `target/bundle/…` (no `release/`) matched **nothing** → the jobs went
+green but the draft came out with **zero assets** (silent empty draft). The
+upload step now runs with `fail_on_unmatched_files: true`, so a path mismatch
+fails the job loudly instead of shipping an empty draft.
 
 ## Dependencies fetched in CI (not committed)
 
