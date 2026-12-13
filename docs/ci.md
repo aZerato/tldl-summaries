@@ -20,8 +20,10 @@ arch (`aarch64-apple-darwin`) only: `build.rs` compiles the C++ engines for
 the host and does not cross-compile them, so the Rust target must match the
 host — no Intel (x86_64) macOS build is produced. This lifts the *local-only*
 part of C2 (no local Mac is needed for a release; the local C2 build can
-still run on a Mac as before). `TLDL_GPU` is left at its `cpu` default for
-every target (GPU builds stay a local/dev concern, §5.2 / F10).
+still run on a Mac as before). Each OS binary is built **with its GPU
+backends** (`TLDL_GPU`, a per-OS set — see **GPU backends (F10)** below);
+the CPU base is always compiled in, so every binary is viable on a
+GPU-less machine.
 
 ## Versioning
 

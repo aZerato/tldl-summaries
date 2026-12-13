@@ -41,40 +41,72 @@ enum Toolchain {
     Gcc,
 }
 
-/// Build gate of the GPU backend (F10, C3 "optional GPU, viable CPU"):
-/// `TLDL_GPU` variable — `cpu` (default) | `cuda` | `metal` | `vulkan`.
-/// `cuda`: CUDA toolkit (nvcc) required; `vulkan`: Vulkan SDK (glslc) +
-/// SPIRV-Headers required; `metal`: macOS only.
-#[derive(Clone, Copy, PartialEq)]
-enum Gpu {
-    Cpu,
-    Cuda,
-    Metal,
-    Vulkan,
+/// Build gate of the GPU backend (F10, C3 "optional GPU, viable CPU").
+///
+/// `TLDL_GPU` is a **comma-separated set** of GPU backends, on top of the
+/// always-compiled CPU base: `TLDL_GPU=cuda,vulkan` compiles CPU **and**
+/// CUDA **and** Vulkan into the same binaries (one app that runs on
+/// NVIDIA, AMD and Intel — Vulkan is cross-vendor, CUDA is the NVIDIA
+/// perf path). Empty / unset = CPU only (the historical default, kept for
+/// the lean build).
+///
+/// Per-backend prerequisites:
+///   - `cuda`: CUDA toolkit (nvcc) required;
+///   - `vulkan`: Vulkan SDK (glslc) + SPIRV-Headers required;
+///   - `metal`: macOS only.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct GpuSet {
+    cuda: bool,
+    metal: bool,
+    vulkan: bool,
 }
 
-fn gpu_from_env() -> Result<Gpu, String> {
-    let v = env::var("TLDL_GPU").unwrap_or_default().to_lowercase();
-    match v.as_str() {
-        "" | "cpu" => Ok(Gpu::Cpu),
-        "cuda" => Ok(Gpu::Cuda),
-        "vulkan" => Ok(Gpu::Vulkan),
-        "metal" => {
-            // Metal only exists on Apple hosts (C2); the build is
-            // cross but the hosting here is the build machine.
-            if env::consts::OS != "macos" {
-                return Err(format!(
-                    "TLDL_GPU=metal : Metal est macOS uniquement — \
-                     relancez la build sur un poste macOS (l'host est {:?}).",
-                    env::consts::OS
-                ));
-            }
-            Ok(Gpu::Metal)
-        }
-        other => Err(format!(
-            "TLDL_GPU inattendu : {other:?} (valeurs : cpu, cuda, metal, vulkan)"
-        )),
+impl GpuSet {
+    fn cuda(&self) -> bool {
+        self.cuda
     }
+    fn metal(&self) -> bool {
+        self.metal
+    }
+    fn vulkan(&self) -> bool {
+        self.vulkan
+    }
+}
+
+fn gpu_set_from_env() -> Result<GpuSet, String> {
+    let v = env::var("TLDL_GPU").unwrap_or_default();
+    let mut s = GpuSet {
+        cuda: false,
+        metal: false,
+        vulkan: false,
+    };
+    for tok in v.split(',') {
+        let t = tok.trim().to_lowercase();
+        match t.as_str() {
+            // CPU is always compiled in (the base); accepted for clarity.
+            "" | "cpu" => {}
+            "cuda" => s.cuda = true,
+            "vulkan" => s.vulkan = true,
+            "metal" => {
+                // Metal only exists on Apple hosts (C2); the build is
+                // cross but the hosting here is the build machine.
+                if env::consts::OS != "macos" {
+                    return Err(format!(
+                        "TLDL_GPU=metal : Metal est macOS uniquement — \
+                         relancez la build sur un poste macOS (l'host est {:?}).",
+                        env::consts::OS
+                    ));
+                }
+                s.metal = true;
+            }
+            other => {
+                return Err(format!(
+                    "TLDL_GPU inattendu : {other:?} (valeurs : cpu, cuda, metal, vulkan)"
+                ))
+            }
+        }
+    }
+    Ok(s)
 }
 
 fn main() {
@@ -88,18 +120,22 @@ fn main() {
     // skips them — the installer ships only `tldl` + `tldl-llm`.
     tauri_build::build();
 
-    // F10: gate of the GPU backend (`TLDL_GPU` variable, default `cpu`).
-    let gpu = gpu_from_env().expect("TLDL_GPU invalide");
+    // F10: gate of the GPU backend (`TLDL_GPU` — a comma-separated set of
+    // GPU backends on top of the always-on CPU base; empty = CPU only).
+    let gpu = gpu_set_from_env().expect("TLDL_GPU invalide");
     println!("cargo:rerun-if-env-changed=TLDL_GPU");
-    // The cfg drives the `#[link]` of the GPU backend archives (src/asr/
+    // The cfgs drive the `#[link]` of the GPU backend archives (src/asr/
     // mod.rs, src/tldl_llm_bin.rs). Emitted even without a C++ toolchain:
     // `cargo check` does not link, and the real build will apply it if
     // the toolchain is in place.
-    match gpu {
-        Gpu::Cuda => println!("cargo:rustc-cfg=tldl_gpu_cuda"),
-        Gpu::Metal => println!("cargo:rustc-cfg=tldl_gpu_metal"),
-        Gpu::Vulkan => println!("cargo:rustc-cfg=tldl_gpu_vulkan"),
-        Gpu::Cpu => {}
+    if gpu.cuda() {
+        println!("cargo:rustc-cfg=tldl_gpu_cuda");
+    }
+    if gpu.metal() {
+        println!("cargo:rustc-cfg=tldl_gpu_metal");
+    }
+    if gpu.vulkan() {
+        println!("cargo:rustc-cfg=tldl_gpu_vulkan");
     }
 
     let manifest_dir = env::var("CARGO_MANIFEST_DIR").unwrap();
@@ -137,7 +173,7 @@ fn main() {
     }
     let toolchain = toolchain.unwrap();
 
-    build_whisper(&src, &build_dir, &toolchain, gpu).expect("build CMake de whisper.cpp en échec");
+    build_whisper(&src, &build_dir, &toolchain, &gpu).expect("build CMake de whisper.cpp en échec");
 
     // The C shim (flat API for Rust) — compiled by `cc`.
     let mut b = cc::Build::new();
@@ -190,7 +226,7 @@ fn main() {
     //    APIs — we link them under distinct names.
     let llama_build_dir = out.join("llama-build");
     let llama_ggml_libs =
-        build_llama(&llama_src, &llama_build_dir, &toolchain, gpu)
+        build_llama(&llama_src, &llama_build_dir, &toolchain, &gpu)
             .expect("build CMake de llama.cpp en échec");
 
     // Rust does not link the C++ stdlib: we request it on the GNU targets
@@ -217,8 +253,9 @@ fn main() {
     // F10: the CUDA toolkit `lib` folder — the `#[link]` of the import
     // libs `cudart`/`cublas`/`cuda` (src/asr/mod.rs, src/tldl_llm_bin.rs)
     // resolve `cudart.lib`/`cublas.lib`/`cuda.lib` (Windows) or
-    // `-lcudart`/`-lcublas`/`-lcuda` (Linux) in this folder.
-    if gpu == Gpu::Cuda {
+    // `-lcudart`/`-lcublas`/`-lcuda` (Linux) in this folder. Only when the
+    // CUDA backend is in the set.
+    if gpu.cuda() {
         if let Some(dir) = cuda_lib_dir() {
             println!("cargo:rustc-link-search=native={}", dir.display());
         }
@@ -242,7 +279,7 @@ fn build_llama(
     src: &Path,
     build_dir: &Path,
     tc: &Toolchain,
-    gpu: Gpu,
+    gpu: &GpuSet,
 ) -> Result<Vec<String>, String> {
     let cmake = find_cmake()
         .ok_or("CMake introuvable. Installez-le (Windows : `winget install Kitware.CMake` ; macOS : `brew install cmake`).")?;
@@ -335,29 +372,44 @@ fn build_llama(
         cfg("GGML_ACCELERATE", "OFF"),
         cfg("GGML_VULKAN", "OFF"),
     ];
-    match gpu {
-        // F10: same gate as the whisper build (the `tldl-llm` binary
-        // embeds the GPU backend of ITS ggml, renamed `tldl_ggml*`).
-        Gpu::Cuda => {
-            args.push(cfg("GGML_CUDA", "ON"));
-            if let Some(a) = cuda_cudart_anchor()? {
-                args.push(a);
-            }
-            if *tc == Toolchain::Gnu {
-                let gpp = gnu_gpp().ok_or("TLDL_GPU=cuda : g++ du toolchain MinGW introuvable — requis comme compilateur hôte CUDA (CMAKE_CUDA_HOST_COMPILER).")?;
-                let gpp_path = gpp.to_string_lossy().into_owned();
-                // Built inline (not via `cfg`): the inferred `cfg` closure
-                // would retain the `&gpp_path` borrow (E0597) — `format!`
-                // yields an owned `String`, no borrow escapes into `args`.
-                args.push(format!("-DCMAKE_CUDA_HOST_COMPILER={}", gpp_path));
+    // F10: same gate as the whisper build (the `tldl-llm` binary embeds the
+    // GPU backend of ITS ggml, renamed `tldl_ggml*`). Each backend in the
+    // set is turned ON; the unlinked ones stay OFF from the base above
+    // (a later `-D` wins, so `GGML_<X>=ON` overrides the earlier `OFF`).
+    if gpu.cuda() {
+        args.push(cfg("GGML_CUDA", "ON"));
+        // `TLDL_CUDA_ARCHS` (CI, no GPU at build time): a lean modern-NVIDIA
+        // set instead of ggml's default (which adds Blackwell 120a/121a +
+        // `native` probing -> a long nvcc pass on a GPU-less runner).
+        // Unset/empty locally -> ggml's `native`/default (a dev box with a
+        // card compiles `native`). Built inline (NOT via `cfg`): the inferred
+        // `cfg` closure would retain the `&str` borrow of `archs` (E0597);
+        // `format!` yields an owned `String`, no borrow escapes into `args`.
+        if let Ok(archs) = env::var("TLDL_CUDA_ARCHS") {
+            if !archs.trim().is_empty() {
+                args.push(format!("-DCMAKE_CUDA_ARCHITECTURES={}", archs));
             }
         }
-        Gpu::Metal => args.push(cfg("GGML_METAL", "ON")),
-        Gpu::Vulkan => args.push(cfg("GGML_VULKAN", "ON")),
-        // CPU mode: the base above already pins every unlinked backend
-        // OFF (sticky cache included) — nothing to turn ON.
-        Gpu::Cpu => {}
+        if let Some(a) = cuda_cudart_anchor()? {
+            args.push(a);
+        }
+        if *tc == Toolchain::Gnu {
+            let gpp = gnu_gpp().ok_or("TLDL_GPU=cuda : g++ du toolchain MinGW introuvable — requis comme compilateur hôte CUDA (CMAKE_CUDA_HOST_COMPILER).")?;
+            let gpp_path = gpp.to_string_lossy().into_owned();
+            // Built inline (not via `cfg`): the inferred `cfg` closure
+            // would retain the `&gpp_path` borrow (E0597) — `format!`
+            // yields an owned `String`, no borrow escapes into `args`.
+            args.push(format!("-DCMAKE_CUDA_HOST_COMPILER={}", gpp_path));
+        }
     }
+    if gpu.metal() {
+        args.push(cfg("GGML_METAL", "ON"));
+    }
+    if gpu.vulkan() {
+        args.push(cfg("GGML_VULKAN", "ON"));
+    }
+    // CPU base (always on) needs nothing: the base above already pins
+    // every unlinked backend OFF (sticky cache included).
     if *tc == Toolchain::Msvc {
         // Force the MSVC toolset end-to-end: the *full path* to MSVC
         // `cl.exe` via `TLDL_CL` (a bare `cl` on the runner can resolve to
@@ -575,7 +627,7 @@ fn build_whisper(
     src: &Path,
     build_dir: &Path,
     tc: &Toolchain,
-    gpu: Gpu,
+    gpu: &GpuSet,
 ) -> Result<(), String> {
     let cmake = find_cmake()
         .ok_or("CMake introuvable. Installez-le (Windows : `winget install Kitware.CMake` ; macOS : `brew install cmake`) — requis pour compiler whisper.cpp.")?;
@@ -625,27 +677,43 @@ fn build_whisper(
         cfg("GGML_VULKAN", "OFF"),
     ];
     // F10: GPU backend enabled at build time (never by default — C3).
-    match gpu {
-        Gpu::Cuda => {
-            args.push(cfg("GGML_CUDA", "ON"));
-            if let Some(a) = cuda_cudart_anchor()? {
-                args.push(a);
-            }
-            if *tc == Toolchain::Gnu {
-                let gpp = gnu_gpp().ok_or("TLDL_GPU=cuda : g++ du toolchain MinGW introuvable — requis comme compilateur hôte CUDA (CMAKE_CUDA_HOST_COMPILER).")?;
-                let gpp_path = gpp.to_string_lossy().into_owned();
-                // Built inline (not via `cfg`): the inferred `cfg` closure
-                // would retain the `&gpp_path` borrow (E0597) — `format!`
-                // yields an owned `String`, no borrow escapes into `args`.
-                args.push(format!("-DCMAKE_CUDA_HOST_COMPILER={}", gpp_path));
+    // Each backend in the set is turned ON; the unlinked ones stay OFF
+    // from the base above (a later `-D` wins, so `GGML_<X>=ON` overrides
+    // the earlier `OFF`).
+    if gpu.cuda() {
+        args.push(cfg("GGML_CUDA", "ON"));
+        // `TLDL_CUDA_ARCHS` (CI, no GPU at build time): a lean modern-NVIDIA
+        // set instead of ggml's default (which adds Blackwell 120a/121a +
+        // `native` probing -> a long nvcc pass on a GPU-less runner).
+        // Unset/empty locally -> ggml's `native`/default (a dev box with a
+        // card compiles `native`). Built inline (NOT via `cfg`): the inferred
+        // `cfg` closure would retain the `&str` borrow of `archs` (E0597);
+        // `format!` yields an owned `String`, no borrow escapes into `args`.
+        if let Ok(archs) = env::var("TLDL_CUDA_ARCHS") {
+            if !archs.trim().is_empty() {
+                args.push(format!("-DCMAKE_CUDA_ARCHITECTURES={}", archs));
             }
         }
-        Gpu::Metal => args.push(cfg("GGML_METAL", "ON")),
-        Gpu::Vulkan => args.push(cfg("GGML_VULKAN", "ON")),
-        // CPU mode: the base above already pins every unlinked backend
-        // OFF (sticky cache included) — nothing to turn ON.
-        Gpu::Cpu => {}
+        if let Some(a) = cuda_cudart_anchor()? {
+            args.push(a);
+        }
+        if *tc == Toolchain::Gnu {
+            let gpp = gnu_gpp().ok_or("TLDL_GPU=cuda : g++ du toolchain MinGW introuvable — requis comme compilateur hôte CUDA (CMAKE_CUDA_HOST_COMPILER).")?;
+            let gpp_path = gpp.to_string_lossy().into_owned();
+            // Built inline (not via `cfg`): the inferred `cfg` closure
+            // would retain the `&gpp_path` borrow (E0597) — `format!`
+            // yields an owned `String`, no borrow escapes into `args`.
+            args.push(format!("-DCMAKE_CUDA_HOST_COMPILER={}", gpp_path));
+        }
     }
+    if gpu.metal() {
+        args.push(cfg("GGML_METAL", "ON"));
+    }
+    if gpu.vulkan() {
+        args.push(cfg("GGML_VULKAN", "ON"));
+    }
+    // CPU base (always on) needs nothing: the base above already pins
+    // every unlinked backend OFF (sticky cache included).
     if *tc == Toolchain::Msvc {
         // Force the MSVC toolset end-to-end (cf. `build_llama`): full
         // path to MSVC `cl.exe` via `TLDL_CL` + NMake generator, so the

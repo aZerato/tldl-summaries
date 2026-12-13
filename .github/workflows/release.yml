@@ -55,6 +55,17 @@ jobs:
             target: ''
             triple: x86_64-pc-windows-msvc
             ffmpeg_arch: win64
+            # GPU backends compiled into this binary (F10). The CPU base is
+            # ALWAYS compiled; `TLDL_GPU` adds the GPU backends on top. Vulkan
+            # is cross-vendor (NVIDIA + AMD + Intel); CUDA is the NVIDIA perf
+            # path. `gpu.rs` picks the device at runtime and falls back to CPU,
+            # so this one binary serves GPU and GPU-less machines alike.
+            #
+            # GPU GO-LIVE: `''` (default) = pure-CPU binary — the safe,
+            # currently-shipping state. To turn GPU ON set this to
+            # `cuda,vulkan` (see docs/ci.md "GPU backends (F10)"); the toolchain
+            # steps below are gated on `matrix.gpu != ''`.
+            gpu: ''
             # WiX/MSI lands in `bundle/msi/` (Tauri's `WIX_OUTPUT_FOLDER_NAME`),
             # NOT `bundle/wix/` — `wix/` is only light.exe's working dir; the
             # final `.msi` is renamed into `msi/`.
@@ -66,6 +77,9 @@ jobs:
             target: ''
             triple: x86_64-unknown-linux-gnu
             ffmpeg_arch: linux64
+            # See the windows entry: CPU always + GPU backends on top. Vulkan
+            # covers NVIDIA + AMD + Intel; CUDA the NVIDIA perf path.
+            gpu: cuda,vulkan
             files: |
               src-tauri/target/release/bundle/appimage/*
           # macOS is built for the *host* arch (Apple Silicon) only: build.rs
@@ -75,6 +89,9 @@ jobs:
             os: macos-latest
             target: '--target aarch64-apple-darwin'
             triple: aarch64-apple-darwin
+            # macOS: Metal (Apple GPU). Vulkan has no Apple-Silicon driver and
+            # CUDA is NVIDIA-only, so Metal is the GPU path here; CPU always too.
+            gpu: metal
             files: |
               src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*
 
@@ -417,6 +434,74 @@ jobs:
       - name: Install frontend deps
         run: npm ci
 
+      # F10 GPU backends (`matrix.gpu`) are compiled into the binary at build
+      # time, so the runner needs the *build* toolchains: Vulkan SDK (glslc +
+      # loader) + SPIRV-Headers for Vulkan, the CUDA toolkit (nvcc + import
+      # libs) for CUDA. Pinned + SHA256-verified (supply-chain, like the pinned
+      # actions). These are BUILD-time only — the *runtime* GPU libs (cublas/
+      # cudart DLLs, vulkan-1.dll) are a separate concern (docs/ci.md). macOS
+      # `metal` needs no extra toolchain (system clang++).
+      - name: GPU toolchains (Linux — Vulkan SDK + SPIRV-Headers + CUDA)
+        if: matrix.os == 'ubuntu-22.04'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # --- Vulkan SDK 1.4.363.0 (glslc + the vulkan loader) ---
+          # ubuntu-22.04 glibc = 2.35, exactly the SDK's floor.
+          curl -fsSL -o vulkansdk.tar.xz "https://sdk.lunarg.com/sdk/download/1.4.363.0/linux/vulkan_sdk.tar.xz"
+          echo "197962f5cbf80baf2775a03336a01cee7c8745686c65aaa70d3f751ade4d7e43  vulkansdk.tar.xz" | sha256sum -c -
+          tar -xf vulkansdk.tar.xz -C /opt
+          SDK="/opt/1.4.363.0/x86_64"
+          # --- SPIRV-Headers (find_package CONFIG ggml-vulkan requires) ---
+          # Header-only; installed into the SDK prefix so `VULKAN_SDK` (below,
+          # appended to CMAKE_PREFIX_PATH by the vendored ggml CMake) covers it.
+          git clone --depth 1 --branch v25.0.0 https://github.com/KhronosGroup/SPIRV-Headers /tmp/spirv
+          cmake -S /tmp/spirv -B /tmp/spirv-b -DSPIRV_HEADERS_INSTALL=ON -DCMAKE_INSTALL_PREFIX="$SDK"
+          cmake --build /tmp/spirv-b --target install
+          # --- CUDA toolkit 12.8.0 (nvcc + lib64 import libs) ---
+          curl -fsSL -o cuda.run "https://developer.download.nvidia.com/compute/cuda/12.8.0/local_installers/cuda_12.8.0_570.86.10_linux.run"
+          echo "610867dcd6d94c4e36c4924f1d01b9db28ec08164e8af6c764f21b84200695f8  cuda.run" | sha256sum -c -
+          sh cuda.run --toolkit --silent --override
+          # Persist for the Bundle step (build.rs reads VULKAN_SDK / CUDA_PATH /
+          # TLDL_CUDA_ARCHS; glslc + nvcc must be on the Bundle step's PATH).
+          echo "VULKAN_SDK=$SDK" >> "$GITHUB_ENV"
+          echo "CUDA_PATH=/usr/local/cuda" >> "$GITHUB_ENV"
+          echo "TLDL_CUDA_ARCHS=75-real;80-real;86-real;89-real;90-real" >> "$GITHUB_ENV"
+          echo "$SDK/bin" >> "$GITHUB_PATH"
+          echo "/usr/local/cuda/bin" >> "$GITHUB_PATH"
+
+      - name: GPU toolchains (Windows — Vulkan SDK + SPIRV-Headers + CUDA)
+        if: matrix.os == 'windows-2022'
+        shell: pwsh
+        run: |
+          # `--root`: install the Vulkan SDK to a known prefix; we set PATH/env
+          # below (no registry / no user-PATH side effects needed on the runner).
+          $sdk = 'C:\VulkanSDK-1.4.363.0'
+          # --- Vulkan SDK 1.4.363.0 (glslc + the vulkan-1.dll loader) ---
+          $vsdk = 'vulkansdk-windows-X64-1.4.363.0.exe'
+          Invoke-WebRequest -UseBasicParsing -Uri 'https://sdk.lunarg.com/sdk/download/1.4.363.0/windows/vulkan_sdk.exe' -OutFile $vsdk
+          $vh = (Get-FileHash -Algorithm SHA256 $vsdk).Hash.ToLower()
+          if ($vh -ne '94a82d378f7a5e3e54c9db7d2fb7016af136e14ac0a18dbf0f2f67a36352d141') { throw "Vulkan SDK SHA256 mismatch: $vh" }
+          & $vsdk --root $sdk --accept-licenses --default-answer --confirm-command install
+          # --- SPIRV-Headers (find_package CONFIG ggml-vulkan requires) ---
+          git clone --depth 1 --branch v25.0.0 https://github.com/KhronosGroup/SPIRV-Headers "$env:TEMP/spirv"
+          cmake -S "$env:TEMP/spirv" -B "$env:TEMP/spirv-b" -DSPIRV_HEADERS_INSTALL=ON -DCMAKE_INSTALL_PREFIX="$sdk\x86_64"
+          cmake --build "$env:TEMP/spirv-b" --target install
+          # --- CUDA toolkit 12.8.0 (nvcc + lib/x64 import libs) ---
+          $cuda = 'cuda_12.8.0_571.96_windows.exe'
+          Invoke-WebRequest -UseBasicParsing -Uri 'https://developer.download.nvidia.com/compute/cuda/12.8.0/local_installers/cuda_12.8.0_571.96_windows.exe' -OutFile $cuda
+          $ch = (Get-FileHash -Algorithm SHA256 $cuda).Hash.ToLower()
+          if ($ch -ne '540522788653606ace80869b65ac3acf8a13bea40545bd2f2af69393b5025a80') { throw "CUDA SHA256 mismatch: $ch" }
+          & $cuda -s -norestart
+          # Persist for the Bundle step (build.rs reads VULKAN_SDK / CUDA_PATH /
+          # TLDL_CUDA_ARCHS; glslc + nvcc must be on the Bundle step's PATH).
+          Add-Content -Path $env:GITHUB_ENV -Value "VULKAN_SDK=$sdk\x86_64"
+          Add-Content -Path $env:GITHUB_ENV -Value "CUDA_PATH=C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8"
+          Add-Content -Path $env:GITHUB_ENV -Value "TLDL_CUDA_ARCHS=75-real;80-real;86-real;89-real;90-real"
+          Add-Content -Path $env:GITHUB_PATH -Value "$sdk\x86_64\bin"
+          Add-Content -Path $env:GITHUB_PATH -Value "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8\bin"
+
+
       # `tldl-llm` is a `[[bin]]` target (src/tldl_llm_bin.rs), so the app build's
       # `cargo build --bins` compiles it into `target/` and the Tauri bundler ships
       # it next to the main exe — NO pre-stage, NO `bundle.externalBin`. (Putting it
@@ -441,6 +526,13 @@ jobs:
           # (binutils 2.35) crashes on the `.relr.dyn` sections of modern
           # system libs (glibc >= 2.35, RELR) -> "failed to run linuxdeploy"
           # with no detail; NO_STRIP skips the strip pass (tauri#14796).
+          # F10: the GPU backend SET compiled into this binary (`matrix.gpu`):
+          # `cuda,vulkan` (win/linux) or `metal` (macOS). build.rs reads it.
+          # The CPU base is ALWAYS compiled regardless, so an *empty* value
+          # would still yield a viable CPU-only binary — that one-line env is
+          # the instant revert lever if the GPU build proves too heavy/flaky
+          # for CI (see docs/ci.md "GPU backends (F10)").
+          TLDL_GPU: ${{ matrix.gpu }}
           APPIMAGE_EXTRACT_AND_RUN: "1"
           NO_STRIP: "true"
         run: npm run tauri build -- ${{ matrix.target }}
