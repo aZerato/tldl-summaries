@@ -31,6 +31,19 @@ The release tag is `v<version>` where `<version>` is the `version` field of
 `v<current-version>` draft. To ship a new version, bump `version` in
 `tauri.conf.json` and push — a new `vX.Y.Z` draft appears.
 
+## Installer output paths (`matrix.files`)
+
+Tauri 2 writes the installers under
+`src-tauri/target/[<triple>/]release/bundle/` — with the `<triple>/`
+segment **only** when the build is cross-targeted via `--target <triple>`
+(macOS: `aarch64-apple-darwin`). Windows / Linux build for the **native**
+target (`target: ''`) → `target/release/bundle/…`; macOS →
+`target/aarch64-apple-darwin/release/bundle/…`. `matrix.files` MUST mirror
+that. The old `target/bundle/…` (no `release/`) matched **nothing** → the
+jobs went green but the draft came out with **zero assets** (silent empty
+draft). The upload step now runs with `fail_on_unmatched_files: true`, so a
+path mismatch fails the job loudly instead of shipping an empty draft.
+
 ## Dependencies fetched in CI (not committed)
 
 The repo deliberately does **not** commit the heavy / binary inputs; CI
@@ -132,11 +145,12 @@ targets, so by default the bundler would ship them too. They are
   *bundled* `strip` (binutils 2.35) crashes on the `.relr.dyn` sections
   of modern system libs (glibc ≥ 2.35, RELR) → "failed to run
   linuxdeploy" with no detail; `NO_STRIP` skips the strip pass
-  (upstream tauri-apps/tauri#14796). The **Bundle** step runs with
-  `--verbose`: without it, Tauri *swallows* linuxdeploy's stderr (bundler
-  log level == Error) → only the generic "failed to run linuxdeploy"
-  surfaces; `--verbose` streams it → the real error (a missing
-  dependency, a flaky linuxdeploy download, ...) is visible.
+  (upstream tauri-apps/tauri#14796). If the AppImage step ever fails again,
+  run that step with `--verbose`: without it, Tauri *swallows*
+  linuxdeploy's stderr (bundler log level == Error) → only the generic
+  "failed to run linuxdeploy" surfaces; `--verbose` streams it → the real
+  error (a missing dependency, a flaky linuxdeploy download, ...) is
+  visible.
 - **macOS** uses the preinstalled Xcode CLT (`clang`) + CMake; the
   Apple-Silicon (`aarch64-apple-darwin`) target is installed up front.
   ggml (both engines) is built **pure-CPU**: `GGML_CUDA`/`GGML_METAL`/
@@ -168,6 +182,28 @@ The release is created as a **draft** (`draft: true`). To publish:
 `permissions: contents: write` + the auto-injected `GITHUB_TOKEN` grant the
 write; **no extra secret** is needed.
 
+## Hardening
+
+- **Third-party actions pinned by SHA** (supply-chain): `softprops/
+  action-gh-release` (v2.6.2), `actions/checkout` (v4), `actions/
+  setup-node` (v4), `dtolnay/rust-toolchain` (stable branch HEAD). A pin
+  bump requires re-resolving the ref SHA (the `v2`/`v4`/`stable` refs move).
+- **`concurrency: release`** — a push to `master` **queues** behind an
+  in-progress run (no `cancel-in-progress`: a 15-minute build must not be
+  cancelled), so two runs never create/edit the same `v<version>` draft
+  concurrently.
+- **Upload gated on `if: success()`** — a failed build never creates or
+  refreshes the draft (the old `!cancelled()` let a red job through).
+- **`fail_on_unmatched_files: true`** on the upload — a `matrix.files` glob
+  matching nothing fails the job instead of shipping an empty draft (see
+  **Installer output paths** above).
+
+The per-OS upload stays in each matrix job (the softprops pattern: each job
+appends *its* installers to the shared draft — the action reuses the
+existing release for the tag and deduplicates stray drafts). A single
+`needs: [build]` release job would force an artifact upload/download dance
+per OS for no extra safety, so it is deliberately not used.
+
 ## FFmpeg source
 
 - **Windows / Linux** — prebuilt from **BtbN/FFmpeg-Builds** (*latest*
@@ -190,7 +226,12 @@ write; **no extra secret** is needed.
 - **macOS** — BtbN publishes **no** macOS builds (verified: none in any
   release of the repo), so the job installs Homebrew's `ffmpeg@7`
   (pinned major, native arm64 bottle) and stages it self-contained:
-  transitive dylib closure (`otool`) into `lib/`, then every non-system
+  transitive dylib closure (`otool`) into `lib/` — Homebrew's versioned
+  sonames (`libavcodec.61.dylib`, …) are **symlinks** to the fully-
+  versioned file, so the closure matches them **by name** and copies the
+  **dereferenced** bytes (`cp -L`; a `-type f` find or a plain `cp` would
+  miss / copy a dangling symlink the rewrite pass skips → the
+  self-containment check below fails) — then every non-system
   install name REWRITTEN to `@executable_path/lib/<soname>` via
   `install_name_tool -change` — Homebrew's install names are absolute
   (`/opt/homebrew/opt/...`) and would only resolve on a Homebrew host,

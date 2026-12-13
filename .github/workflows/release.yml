@@ -19,6 +19,13 @@ on:
 permissions:
   contents: write
 
+# One release pipeline at a time: a new push to `master` QUEUES behind an
+# in-progress run (no `cancel-in-progress` — a 15-minute build must not be
+# cancelled) instead of running in parallel, so two runs never create/edit
+# the same `v<version>` draft concurrently.
+concurrency:
+  group: release
+
 env:
   # Pinned C-engine sources. MUST match the local `vendor/` clones — bump here (and
   # locally) together when upgrading whisper.cpp / llama.cpp. See docs/ci.md.
@@ -49,15 +56,15 @@ jobs:
             triple: x86_64-pc-windows-msvc
             ffmpeg_arch: win64
             files: |
-              src-tauri/target/bundle/nsis/*
-              src-tauri/target/bundle/wix/*
+              src-tauri/target/release/bundle/nsis/*
+              src-tauri/target/release/bundle/wix/*
           - id: linux
             os: ubuntu-22.04
             target: ''
             triple: x86_64-unknown-linux-gnu
             ffmpeg_arch: linux64
             files: |
-              src-tauri/target/bundle/appimage/*
+              src-tauri/target/release/bundle/appimage/*
           # macOS is built for the *host* arch (Apple Silicon) only: build.rs
           # compiles the C++ engines for the host (no C++ cross-compile), so the
           # Rust target must match the host. No Intel (x86_64) macOS build.
@@ -66,12 +73,13 @@ jobs:
             target: '--target aarch64-apple-darwin'
             triple: aarch64-apple-darwin
             files: |
-              src-tauri/target/bundle/dmg/*
+              src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*
 
     runs-on: ${{ matrix.os }}
 
     steps:
-      - uses: actions/checkout@v4
+      # Pinned by SHA (supply-chain): `v4`.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 
       - name: Read app version
         shell: bash
@@ -80,12 +88,14 @@ jobs:
           echo "APP_VERSION=$ver" >> "$GITHUB_ENV"
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        # Pinned by SHA (supply-chain): `v4`.
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: lts/*
 
       - name: Install Rust (stable + macOS targets)
-        uses: dtolnay/rust-toolchain@stable
+        # Pinned by SHA (supply-chain): the `stable` branch HEAD.
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
         with:
           # Apple-Silicon target for the macOS runners (host arch). Empty on win/linux.
           targets: ${{ matrix.os == 'macos-latest' && 'aarch64-apple-darwin' || '' }}
@@ -311,12 +321,18 @@ jobs:
               esac
               base=$(basename "$dep")
               case " $seen " in *" $base "*) continue ;; esac
-              f=$(find "$prefix/Cellar" -type f -name "$base" | sort | tail -1)
+              # Homebrew's versioned libs (libavcodec.61.dylib, libxcb.1.dylib, …)
+              # are SYMLINKS to the fully-versioned real file, so `-type f` MISSED
+              # them ("introuvable") and a plain `cp` would copy the *symlink*
+              # (dangling off-host) that `rewrite_refs` then skips ("encore
+              # /opt/homebrew"). Match the name (file OR symlink) and `cp -L` the
+              # resolved real bytes so the closure is complete + self-contained.
+              f=$(find "$prefix/Cellar" -name "$base" 2>/dev/null | sort | tail -1)
               if [ -z "$f" ]; then
                 echo "::warning::FFmpeg : '$base' introuvable sous $prefix — staging incomplète."
                 continue
               fi
-              cp "$f" "$out/lib/$base"
+              cp -L "$f" "$out/lib/$base"
               seen="$seen $base"
               queue=( "$queue[@]" "$out/lib/$base" )
             done < <(otool -L "$bin" | tail -n +2 | awk '{print $1}')
@@ -405,44 +421,25 @@ jobs:
           # with no detail; NO_STRIP skips the strip pass (tauri#14796).
           APPIMAGE_EXTRACT_AND_RUN: "1"
           NO_STRIP: "true"
-        # `--verbose`: without it, Tauri swallows linuxdeploy's stderr when the
-        # AppImage fails (bundler log level == Error) -> only the generic
-        # "failed to run linuxdeploy" surfaces, with no detail. `--verbose`
-        # raises the log level so linuxdeploy's output is STREAMED -> the real
-        # error (a missing dependency, a bad library, ...) becomes visible.
-        # Kept for now to diagnose the ubuntu-22.04 AppImage failure; drop it
-        # to quiet the logs once the root cause is fixed.
-        run: npm run tauri build -- --verbose ${{ matrix.target }}
-
-      # [diag] On a LINUX bundle failure, list the FFmpeg tree AS Tauri LAID IT
-      # in the AppDir (the staged `assets/ffmpeg/...`), to see EXACTLY what
-      # landed there. Linux-only (a Windows/macOS failure has no AppDir).
-      # Safety net now that FFmpeg is STATIC (no lib/*.so* to resolve); drop it
-      # once the AppImage bundles cleanly for a couple of runs.
-      - name: "[diag] AppDir FFmpeg tree (on Linux failure)"
-        if: failure() && matrix.os == 'ubuntu-22.04'
-        shell: bash
-        run: |
-          appdir=$(find src-tauri/target/release/bundle/appimage -maxdepth 1 -type d -name '*.AppDir' 2>/dev/null | head -1)
-          if [ -n "$appdir" ]; then
-            echo "=== AppDir: $appdir ==="
-            find "$appdir" -path '*assets/ffmpeg*' \( -name 'ff*' -o -name '*.so*' \) 2>/dev/null | sed "s|$appdir/||" | sort
-            echo "=== (end) ==="
-          else
-            echo "AppDir not found under src-tauri/target/release/bundle/appimage"
-          fi
+        run: npm run tauri build -- ${{ matrix.target }}
 
       # Create/update the single *draft* release and attach this OS's installers.
       # `fail-fast: false` keeps the other OS jobs running if one fails.
+      # `if: success()`: a failed build must NOT create/refresh the draft.
+      # `fail_on_unmatched_files: true`: a `matrix.files` glob that matches
+      # nothing FAILS the step — the old silent "does not match any files"
+      # shipped an EMPTY draft (see docs/ci.md "Installer output paths").
+      # Pinned by SHA (supply-chain): v2.6.2.
       - name: Create/update draft release + upload
-        if: ${{ !cancelled() }}
-        uses: softprops/action-gh-release@v2
+        if: success()
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65
         with:
           tag_name: v${{ env.APP_VERSION }}
           name: v${{ env.APP_VERSION }}
           draft: true
           prerelease: false
           generate_release_notes: false
+          fail_on_unmatched_files: true
           body: |
             TL;DL v${{ env.APP_VERSION }} — 100 % local AI (transcription + structured summary).
 
