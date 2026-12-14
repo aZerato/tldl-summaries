@@ -251,14 +251,48 @@ fn main() {
     }
 
     // F10: the CUDA toolkit `lib` folder — the `#[link]` of the import
-    // libs `cudart`/`cublas`/`cuda` (src/asr/mod.rs, src/tldl_llm_bin.rs)
-    // resolve `cudart.lib`/`cublas.lib`/`cuda.lib` (Windows) or
-    // `-lcudart`/`-lcublas`/`-lcuda` (Linux) in this folder. Only when the
-    // CUDA backend is in the set.
+    // libs `cudart`/`cublas` (src/asr/mod.rs, src/tldl_llm_bin.rs)
+    // resolve `cudart.lib`/`cublas.lib` (Windows) or
+    // `-lcudart`/`-lcublas` (Linux) in this folder. Only when the
+    // CUDA backend is in the set. (No `cuda` *driver* import:
+    // `GGML_CUDA_NO_VMM` keeps `ggml-cuda` off the driver API — a hard
+    // import of `nvcuda.dll`/`libcuda.so` would break load on GPU-less
+    // machines, C3.)
     if gpu.cuda() {
         if let Some(dir) = cuda_lib_dir() {
             println!("cargo:rustc-link-search=native={}", dir.display());
         }
+    }
+    // F10: Metal (macOS): ggml-metal's objects reference the
+    // Metal/MetalKit/Foundation frameworks (ObjC classes, e.g.
+    // `MTLCreateSystemDefaultDevice`). ggml-metal's CMake links them
+    // into its *static* archive — that propagates to no one; the final
+    // link (both binaries) must carry them, else undefined `MTL*`
+    // symbols. `GGML_METAL_EMBED_LIBRARY` defaults to `GGML_METAL`
+    // (ON here) -> the metallib is source-embedded: the frameworks
+    // above (macOS ships them) are the only runtime requirement.
+    if gpu.metal() {
+        println!("cargo:rustc-link-lib=framework=Foundation");
+        println!("cargo:rustc-link-lib=framework=Metal");
+        println!("cargo:rustc-link-lib=framework=MetalKit");
+    }
+    // F10: the Vulkan *loader* (`libvulkan.so` / the `vulkan-1.dll`
+    // import): the `ggml-vulkan` archives reference the `vk*` API;
+    // their CMake links `Vulkan::Vulkan` PRIVATE — that propagates to
+    // no one for a static archive, so the final link carries it. The
+    // SDK `lib` folders (where `libvulkan.so` / `vulkan.lib` live) are
+    // placed from `VULKAN_SDK` — the same env the vendored ggml CMake
+    // reads for configure.
+    if gpu.vulkan() {
+        if let Ok(sdk) = env::var("VULKAN_SDK") {
+            for sub in ["lib", "lib/x64", "lib64"] {
+                let d = Path::new(&sdk).join(sub);
+                if d.exists() {
+                    println!("cargo:rustc-link-search=native={}", d.display());
+                }
+            }
+        }
+        println!("cargo:rustc-link-lib=dylib=vulkan");
     }
 
     // LLM chain: shim → llama → ggml (llama.cpp) — linked by `#[link]` in
@@ -378,6 +412,13 @@ fn build_llama(
     // (a later `-D` wins, so `GGML_<X>=ON` overrides the earlier `OFF`).
     if gpu.cuda() {
         args.push(cfg("GGML_CUDA", "ON"));
+        // No CUDA VMM: `ggml-cuda` then references no CUDA *driver* API
+        // (`cu*`) — so no `libcuda.so`/`cuda.lib` import (absent from the
+        // toolkit: `lib64/stubs/` only) and no hard load-time dep on the
+        // driver (C3: the binary must load on a GPU-less machine). The
+        // driver is dlopen'd by cublas/cudart at first use, failing
+        // gracefully -> no CUDA device -> Vulkan/CPU fallback.
+        args.push(cfg("GGML_CUDA_NO_VMM", "ON"));
         // `TLDL_CUDA_ARCHS` (CI, no GPU at build time): a lean modern-NVIDIA
         // set instead of ggml's default (which adds Blackwell 120a/121a +
         // `native` probing -> a long nvcc pass on a GPU-less runner).
@@ -682,6 +723,13 @@ fn build_whisper(
     // the earlier `OFF`).
     if gpu.cuda() {
         args.push(cfg("GGML_CUDA", "ON"));
+        // No CUDA VMM: `ggml-cuda` then references no CUDA *driver* API
+        // (`cu*`) — so no `libcuda.so`/`cuda.lib` import (absent from the
+        // toolkit: `lib64/stubs/` only) and no hard load-time dep on the
+        // driver (C3: the binary must load on a GPU-less machine). The
+        // driver is dlopen'd by cublas/cudart at first use, failing
+        // gracefully -> no CUDA device -> Vulkan/CPU fallback.
+        args.push(cfg("GGML_CUDA_NO_VMM", "ON"));
         // `TLDL_CUDA_ARCHS` (CI, no GPU at build time): a lean modern-NVIDIA
         // set instead of ggml's default (which adds Blackwell 120a/121a +
         // `native` probing -> a long nvcc pass on a GPU-less runner).

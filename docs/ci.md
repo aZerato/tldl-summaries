@@ -160,15 +160,22 @@ targets, so by default the bundler would ship them too. They are
   visible.
 - **macOS** uses the preinstalled Xcode CLT (`clang`) + CMake; the
   Apple-Silicon (`aarch64-apple-darwin`) target is installed up front.
-  ggml (both engines) is built **pure-CPU**: `GGML_CUDA`/`GGML_METAL`/
-  `GGML_BLAS`/`GGML_VULKAN` **and** `GGML_ACCELERATE` are all pinned
-  `OFF` — the Apple ggml defaults (`METAL`/`BLAS`/`ACCELERATE` ON)
-  would otherwise make the core `ggml-backend-reg.cpp` reference
-  `ggml_backend_*_reg` of archives we never link (undefined symbols),
-  and the `GGML_ACCELERATE` (vDSP/BLAS) path in `ggml-cpu` did not
-  build on the arm64 runner, so vDSP is off (the `#[link Accelerate]`
-  / `framework=Accelerate` directives are now inert — kept for a
-  future vDSP revisit). cf. architecture.md §10 “CPU build pinned”.
+  ggml (both engines) is built with **Metal ON** (`TLDL_GPU=metal`):
+  `GGML_METAL` is turned ON by `build.rs` and `GGML_CUDA`/`GGML_BLAS`/
+  `GGML_VULKAN` **and** `GGML_ACCELERATE` are pinned `OFF` — the Apple
+  ggml defaults (`METAL`/`BLAS`/`ACCELERATE` ON) would otherwise make
+  the core `ggml-backend-reg.cpp` reference `ggml_backend_*_reg` of
+  archives we never link (undefined symbols), and the
+  `GGML_ACCELERATE` (vDSP/BLAS) path in `ggml-cpu` did not build on
+  the arm64 runner, so vDSP is off (the `#[link Accelerate]` /
+  `framework=Accelerate` directives are now inert — kept for a future
+  vDSP revisit). `build.rs` links the `Foundation`/`Metal`/`MetalKit`
+  frameworks into **both** binaries (ggml-metal's CMake links them
+  into a *static* archive, which propagates to no one — the final
+  link must carry them, else undefined `MTL*` symbols); the metallib
+  is **source-embedded** (`GGML_METAL_EMBED_LIBRARY` defaults to
+  `GGML_METAL`), so the frameworks (macOS-shipped) are the only
+  runtime requirement. cf. architecture.md §10 “GPU optional (F10)”.
   The **deployment target** is pinned `11.0`: the C++ engines use
   `std::filesystem` (`ggml-backend-dl.cpp`), which needs **10.15+**,
   but Tauri's CLI forces `MACOSX_DEPLOYMENT_TARGET=10.13` (overriding
@@ -178,6 +185,63 @@ targets, so by default the bundler would ship them too. They are
   (`MACOSX_DEPLOYMENT_TARGET=11.0`) drives *bare-cargo* rustc — inert in CI
   now that the `tldl-llm` pre-stage is gone (it still drives a local
   `cargo build`). The arm64 build runs on 11.0+ only.
+
+## GPU backends (F10)
+
+Each OS binary is built **with its GPU backends** on top of the
+always-compiled CPU base. The matrix `gpu` field is the
+comma-separated **set** `build.rs` compiles in (`TLDL_GPU: ${{
+matrix.gpu }}` on the `Bundle (tauri build)` step):
+
+| OS | `gpu` | backends |
+|---|---|---|
+| Windows | `cuda,vulkan` | CPU + CUDA + Vulkan |
+| Linux | `cuda,vulkan` | CPU + CUDA + Vulkan |
+| macOS | `metal` | CPU + Metal |
+
+Vulkan is the **cross-vendor** path (NVIDIA + AMD + Intel in one
+binary); CUDA is the NVIDIA perf path; Metal is Apple-only (no
+Vulkan/CUDA on macOS). `gpu.rs` picks the device at **runtime** and
+falls back to CPU, so one binary serves GPU and GPU-less machines.
+
+**Build-time toolchains** (a step per OS, gated on
+`matrix.gpu != ''`, pinned + SHA256-verified like the actions):
+
+- **Vulkan SDK 1.4.363.0** — `glslc` + the `vulkan` *loader*. Linux:
+  the `vulkan_sdk.tar.xz` (SHA256-verified) extracted to
+  `/opt/1.4.363.0/x86_64`; Windows: the `vulkansdk-windows-X64-
+  1.4.363.0.exe` silent install (`--root`, invoked as `& ".\<exe>"` —
+  a *bare* name is resolved against the PATH only, not the CWD).
+- **SPIRV-Headers** — `ggml-vulkan` needs `find_package(SPIRV-Headers
+  CONFIG REQUIRED)`; the vendored ggml CMake appends `$ENV{VULKAN_SDK}`
+  to `CMAKE_PREFIX_PATH`, so it is installed *into* the SDK prefix
+  (header-only, tag `vulkan-sdk-1.4.363.0` = the SDK's commit).
+- **CUDA toolkit 12.8.0** — `nvcc` + the import libs. `cuda` is a
+  **hard** build dep (CMake `FATAL_ERROR` without it): the
+  `.run`/`.exe` (SHA256-verified) installed to `/usr/local/cuda`
+  (Linux) / `C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8`
+  (Windows). `CUDA_PATH` + `VULKAN_SDK` are persisted for the Bundle
+  step; `glslc`/`nvcc` are put on that step's `PATH`.
+- **`TLDL_CUDA_ARCHS=75;80;86;89;90`** — a lean modern-NVIDIA set:
+  no `native`/Blackwell probing (a GPU-less runner would else do a
+  long nvcc pass). Plain archs (no `-real`/`-virtual` suffix):
+  SASS+PTX each, CMake-3.22-compatible.
+- **macOS `metal`** needs no extra toolchain (system `clang++`).
+
+These are **build-time only**. The *runtime* GPU libs (the
+`cublas`/`cudart` DLLs, the `vulkan-1` loader) are a **separate,
+pending** concern — the binary must *load* on a GPU-less machine
+(C3), and the hard imports of `ggml-cuda`/`ggml-vulkan` are resolved
+at image-load, before any Rust code runs. `build.rs` pins
+`GGML_CUDA_NO_VMM=ON` so `ggml-cuda` references **no** CUDA *driver*
+API (`cu*`) — no hard `nvcuda.dll`/`libcuda.so` import (the driver is
+dlopen'd by cublas/cudart at first use). See architecture.md §10
+“GPU optional (F10)”.
+
+**Revert lever**: the toolchain steps and the backends are driven by
+one value — set the matrix `gpu` to `''` for a pure-CPU binary
+(viable, lean) without touching the steps (they gate on
+`matrix.gpu != ''`).
 
 ## Publishing a draft
 

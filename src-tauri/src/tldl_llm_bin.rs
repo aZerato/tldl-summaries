@@ -38,8 +38,11 @@ extern "C" {}
 // by build.rs), present only if `TLDL_GPU` compiled them in; the
 // `tldl_ggml` registry references them (`GGML_USE_*`), hence *after* the
 // links above. `#[link]` on a *module* = ignored by rustc: empty
-// `extern` blocks. The CUDA import libs (cudart / cublas / `cuda` driver)
-// follow: referenced by the objects of `tldl_ggml-cuda`.
+// `extern` blocks. The CUDA import libs (cudart / cublas) follow:
+// referenced by the objects of `tldl_ggml-cuda`. No `cuda` (driver) link:
+// `GGML_CUDA_NO_VMM=ON` (build.rs) keeps `tldl_ggml-cuda` off the CUDA
+// driver API (a hard import of the driver would break load on GPU-less
+// machines, C3; the driver is dlopen'd by cublas/cudart at first use).
 #[cfg(tldl_gpu_cuda)]
 #[link(name = "tldl_ggml-cuda", kind = "static")]
 extern "C" {}
@@ -48,9 +51,6 @@ extern "C" {}
 extern "C" {}
 #[cfg(tldl_gpu_cuda)]
 #[link(name = "cublas", kind = "static")]
-extern "C" {}
-#[cfg(tldl_gpu_cuda)]
-#[link(name = "cuda", kind = "static")]
 extern "C" {}
 #[cfg(tldl_gpu_vulkan)]
 #[link(name = "tldl_ggml-vulkan", kind = "static")]

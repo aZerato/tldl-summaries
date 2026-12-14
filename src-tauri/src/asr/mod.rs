@@ -109,18 +109,18 @@ use ffi::TldlWhisper;
 #[cfg(tldl_gpu_cuda)]
 #[link(name = "ggml-cuda", kind = "static")]
 extern "C" {}
-// CUDA import libs (cudart / cublas / `cuda` driver): referenced by the
-// objects of `ggml-cuda`. The toolkit's `lib` folder is placed by build.rs
-// (`rustc-link-search`); on GNU, `-lcudart`/`-lcublas`/`-lcuda` find the
-// `libcudart.so`/`libcublas.so`/`libcuda.so` from the same folder.
+// CUDA import libs (cudart / cublas): referenced by the objects of
+// `ggml-cuda`. The toolkit's `lib` folder is placed by build.rs
+// (`rustc-link-search`); on GNU, `-lcudart`/`-lcublas` find the
+// `libcudart.so`/`libcublas.so` from the same folder. No `cuda` (driver)
+// link: `GGML_CUDA_NO_VMM=ON` (build.rs) keeps `ggml-cuda` off the CUDA
+// driver API — a hard import of the driver would break load on GPU-less
+// machines (C3); the driver is dlopen'd by cublas/cudart at first use.
 #[cfg(tldl_gpu_cuda)]
 #[link(name = "cudart", kind = "static")]
 extern "C" {}
 #[cfg(tldl_gpu_cuda)]
 #[link(name = "cublas", kind = "static")]
-extern "C" {}
-#[cfg(tldl_gpu_cuda)]
-#[link(name = "cuda", kind = "static")]
 extern "C" {}
 #[cfg(tldl_gpu_vulkan)]
 #[link(name = "ggml-vulkan", kind = "static")]

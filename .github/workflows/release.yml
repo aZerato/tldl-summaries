@@ -60,12 +60,10 @@ jobs:
             # is cross-vendor (NVIDIA + AMD + Intel); CUDA is the NVIDIA perf
             # path. `gpu.rs` picks the device at runtime and falls back to CPU,
             # so this one binary serves GPU and GPU-less machines alike.
-            #
-            # GPU GO-LIVE: `''` (default) = pure-CPU binary — the safe,
-            # currently-shipping state. To turn GPU ON set this to
-            # `cuda,vulkan` (see docs/ci.md "GPU backends (F10)"); the toolchain
-            # steps below are gated on `matrix.gpu != ''`.
-            gpu: ''
+            # The toolchain steps are gated on `matrix.gpu != ''`; an *empty*
+            # `gpu` still yields a viable CPU-only binary — the one-line
+            # revert lever (see docs/ci.md "GPU backends (F10)").
+            gpu: cuda,vulkan
             # WiX/MSI lands in `bundle/msi/` (Tauri's `WIX_OUTPUT_FOLDER_NAME`),
             # NOT `bundle/wix/` — `wix/` is only light.exe's working dir; the
             # final `.msi` is renamed into `msi/`.
@@ -442,7 +440,7 @@ jobs:
       # cudart DLLs, vulkan-1.dll) are a separate concern (docs/ci.md). macOS
       # `metal` needs no extra toolchain (system clang++).
       - name: GPU toolchains (Linux — Vulkan SDK + SPIRV-Headers + CUDA)
-        if: matrix.os == 'ubuntu-22.04'
+        if: matrix.os == 'ubuntu-22.04' && matrix.gpu != ''
         shell: bash
         run: |
           set -euo pipefail
@@ -453,9 +451,10 @@ jobs:
           tar -xf vulkansdk.tar.xz -C /opt
           SDK="/opt/1.4.363.0/x86_64"
           # --- SPIRV-Headers (find_package CONFIG ggml-vulkan requires) ---
-          # Header-only; installed into the SDK prefix so `VULKAN_SDK` (below,
+          # Pinned to the SDK's tag (commit 496543121ce6419f23d6fa5d7194ba66c36212d2);
+          # header-only; installed into the SDK prefix so `VULKAN_SDK` (below,
           # appended to CMAKE_PREFIX_PATH by the vendored ggml CMake) covers it.
-          git clone --depth 1 --branch v25.0.0 https://github.com/KhronosGroup/SPIRV-Headers /tmp/spirv
+          git clone --depth 1 --branch vulkan-sdk-1.4.363.0 https://github.com/KhronosGroup/SPIRV-Headers /tmp/spirv
           cmake -S /tmp/spirv -B /tmp/spirv-b -DSPIRV_HEADERS_INSTALL=ON -DCMAKE_INSTALL_PREFIX="$SDK"
           cmake --build /tmp/spirv-b --target install
           # --- CUDA toolkit 12.8.0 (nvcc + lib64 import libs) ---
@@ -464,14 +463,17 @@ jobs:
           sh cuda.run --toolkit --silent --override
           # Persist for the Bundle step (build.rs reads VULKAN_SDK / CUDA_PATH /
           # TLDL_CUDA_ARCHS; glslc + nvcc must be on the Bundle step's PATH).
+          # Plain CUDA archs (no `-real`/`-virtual` suffix): SASS+PTX each,
+          # CMake-3.22-compatible (the suffixes need CMake 3.23+), no `native`
+          # probing on this GPU-less runner.
           echo "VULKAN_SDK=$SDK" >> "$GITHUB_ENV"
           echo "CUDA_PATH=/usr/local/cuda" >> "$GITHUB_ENV"
-          echo "TLDL_CUDA_ARCHS=75-real;80-real;86-real;89-real;90-real" >> "$GITHUB_ENV"
+          echo "TLDL_CUDA_ARCHS=75;80;86;89;90" >> "$GITHUB_ENV"
           echo "$SDK/bin" >> "$GITHUB_PATH"
           echo "/usr/local/cuda/bin" >> "$GITHUB_PATH"
 
       - name: GPU toolchains (Windows — Vulkan SDK + SPIRV-Headers + CUDA)
-        if: matrix.os == 'windows-2022'
+        if: matrix.os == 'windows-2022' && matrix.gpu != ''
         shell: pwsh
         run: |
           # `--root`: install the Vulkan SDK to a known prefix; we set PATH/env
@@ -482,23 +484,38 @@ jobs:
           Invoke-WebRequest -UseBasicParsing -Uri 'https://sdk.lunarg.com/sdk/download/1.4.363.0/windows/vulkan_sdk.exe' -OutFile $vsdk
           $vh = (Get-FileHash -Algorithm SHA256 $vsdk).Hash.ToLower()
           if ($vh -ne '94a82d378f7a5e3e54c9db7d2fb7016af136e14ac0a18dbf0f2f67a36352d141') { throw "Vulkan SDK SHA256 mismatch: $vh" }
-          & $vsdk --root $sdk --accept-licenses --default-answer --confirm-command install
+          # `& ".\$vsdk"`: a BARE name is resolved against the PATH only (not
+          # the CWD) -> "not recognized as a cmdlet". `--root` is LunarG's
+          # documented silent-install flag (creates the dir if absent).
+          & ".\$vsdk" --root $sdk --accept-licenses --default-answer --confirm-command install
+          # The SDK content lands in <root>\x86_64 (the zip layout) or directly
+          # in <root>: detect, don't assume — drives VULKAN_SDK (below), the
+          # SPIRV-Headers prefix and glslc on PATH.
+          $sdkRoot = if (Test-Path "$sdk\x86_64\bin\glslc.exe") { "$sdk\x86_64" } elseif (Test-Path "$sdk\bin\glslc.exe") { $sdk } else { throw "Vulkan SDK layout inattendu sous $sdk (glslc.exe introuvable)" }
           # --- SPIRV-Headers (find_package CONFIG ggml-vulkan requires) ---
-          git clone --depth 1 --branch v25.0.0 https://github.com/KhronosGroup/SPIRV-Headers "$env:TEMP/spirv"
-          cmake -S "$env:TEMP/spirv" -B "$env:TEMP/spirv-b" -DSPIRV_HEADERS_INSTALL=ON -DCMAKE_INSTALL_PREFIX="$sdk\x86_64"
+          # Pinned to the SDK's tag (commit 496543121ce6419f23d6fa5d7194ba66c36212d2);
+          # header-only; installed into the SDK prefix so `VULKAN_SDK`
+          # (appended to CMAKE_PREFIX_PATH by the vendored ggml CMake) covers
+          # the `SPIRV-HeadersConfig.cmake`.
+          git clone --depth 1 --branch vulkan-sdk-1.4.363.0 https://github.com/KhronosGroup/SPIRV-Headers "$env:TEMP/spirv"
+          cmake -S "$env:TEMP/spirv" -B "$env:TEMP/spirv-b" -DSPIRV_HEADERS_INSTALL=ON -DCMAKE_INSTALL_PREFIX="$sdkRoot"
           cmake --build "$env:TEMP/spirv-b" --target install
           # --- CUDA toolkit 12.8.0 (nvcc + lib/x64 import libs) ---
           $cuda = 'cuda_12.8.0_571.96_windows.exe'
           Invoke-WebRequest -UseBasicParsing -Uri 'https://developer.download.nvidia.com/compute/cuda/12.8.0/local_installers/cuda_12.8.0_571.96_windows.exe' -OutFile $cuda
           $ch = (Get-FileHash -Algorithm SHA256 $cuda).Hash.ToLower()
           if ($ch -ne '540522788653606ace80869b65ac3acf8a13bea40545bd2f2af69393b5025a80') { throw "CUDA SHA256 mismatch: $ch" }
-          & $cuda -s -norestart
+          # `& ".\$cuda"`: same CWD/PATH resolution as above.
+          & ".\$cuda" -s -norestart
           # Persist for the Bundle step (build.rs reads VULKAN_SDK / CUDA_PATH /
           # TLDL_CUDA_ARCHS; glslc + nvcc must be on the Bundle step's PATH).
-          Add-Content -Path $env:GITHUB_ENV -Value "VULKAN_SDK=$sdk\x86_64"
+          # Plain CUDA archs (no `-real`/`-virtual` suffix): SASS+PTX each,
+          # CMake-3.22-compatible (the suffixes need CMake 3.23+), no `native`
+          # probing on this GPU-less runner.
+          Add-Content -Path $env:GITHUB_ENV -Value "VULKAN_SDK=$sdkRoot"
           Add-Content -Path $env:GITHUB_ENV -Value "CUDA_PATH=C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8"
-          Add-Content -Path $env:GITHUB_ENV -Value "TLDL_CUDA_ARCHS=75-real;80-real;86-real;89-real;90-real"
-          Add-Content -Path $env:GITHUB_PATH -Value "$sdk\x86_64\bin"
+          Add-Content -Path $env:GITHUB_ENV -Value "TLDL_CUDA_ARCHS=75;80;86;89;90"
+          Add-Content -Path $env:GITHUB_PATH -Value "$sdkRoot\bin"
           Add-Content -Path $env:GITHUB_PATH -Value "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8\bin"
 
 

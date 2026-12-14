@@ -327,15 +327,31 @@ C/C++ toolchain (the engines are vendored and compiled locally).
   segments (text + t0/t1 in centiseconds) / detected language
   (`whisper_full()` only takes f32 → s16→f32 conversion in the
   shim, freed after the call).
-- **GPU optional (F10)**: `TLDL_GPU` (`cpu` default | `cuda` | `metal` |
-  `vulkan`) drives the CMake options `GGML_CUDA` / `GGML_METAL` /
+- **GPU optional (F10)**: `TLDL_GPU` is a comma-separated **set** of
+  backends (`cpu` | `cuda` | `metal` | `vulkan`); the CPU base is
+  *always* compiled and each set member adds its backend on top
+  (empty / unset = CPU only — the lean, viable default). It drives,
+  per backend, the CMake options `GGML_CUDA` / `GGML_METAL` /
   `GGML_VULKAN` of the two ggmls + the `tldl_gpu_*` cfgs. At runtime,
   `gpu.rs` detects the ggml devices and falls back to CPU if the
   requested GPU is absent. On Windows, `cuda` requires the **MSVC** target and `CUDA_PATH`
   (nvcc only accepts `cl.exe` as host); `build.rs` sets
   `CUDA_CUDART` (CMake ≥ 4 does not look for `lib/x64` for the GNU
   target `X8664`) and `CMAKE_CUDA_HOST_COMPILER` (the toolchain's g++,
-  otherwise nvcc looks for `cl.exe`).
+  otherwise nvcc looks for `cl.exe`); `TLDL_CUDA_ARCHS` pins a lean
+  architecture set (CI: no `native`/Blackwell probing on a GPU-less
+  runner). `build.rs` pins `GGML_CUDA_NO_VMM=ON`: `ggml-cuda` then
+  references **no** CUDA *driver* API (`cu*`) → no hard load-time
+  import of `nvcuda.dll`/`libcuda.so` (C3 — the binary must load on a
+  GPU-less machine); the driver is dlopen'd by cublas/cudart at
+  first use. `vulkan` links the Vulkan **loader** (`vulkan`) and
+  `metal` (macOS only) links the `Foundation`/`Metal`/`MetalKit`
+  frameworks — both emitted by `build.rs`, because a *static*
+  ggml archive does not propagate its own `Vulkan::Vulkan` /
+  framework links to the final link (undefined `vk*` / `MTL*`
+  symbols otherwise). `vulkan`'s `VULKAN_SDK` env is read by
+  `build.rs` for the `rustc-link-search` of the loader's
+  `lib`/`lib64` folder (same env the vendored ggml CMake reads).
 - **Running GPU dev (Windows)**: `npm run dev:gpu` → wrapper
   `src-tauri/scripts/dev-gpu.ps1`: re-loads the captured VS env
   (`vscmd_env.txt`, to be regenerated if the Build Tools move), sets
@@ -343,20 +359,22 @@ C/C++ toolchain (the engines are vendored and compiled locally).
   the runtime PATH (DLLs loaded at boot), then `npm run tauri dev`. A
   `tauri dev` in a bare shell fails (build script without VS env;
   `STATUS_DLL_NOT_FOUND` without the CUDA runtime).
-- **CPU build pinned**: `build.rs` pins every backend we do not link
-  `OFF` up front (`GGML_CUDA`/`GGML_METAL`/`GGML_BLAS`/`GGML_VULKAN`
-  **and** `GGML_ACCELERATE`), then the `TLDL_GPU` match turns ON exactly
-  the one it links. The Apple ggml defaults (`GGML_METAL`/`GGML_BLAS`/
+- **Unlinked backends pinned `OFF`** (single source of truth):
+  `build.rs` pins every backend *not* in the `TLDL_GPU` set `OFF`
+  up front (`GGML_CUDA`/`GGML_METAL`/`GGML_BLAS`/`GGML_VULKAN`
+  **and** `GGML_ACCELERATE`), then turns ON exactly the set members
+  it links — a CPU-only build (empty set) is thus **pure-CPU**.
+  The Apple ggml defaults (`GGML_METAL`/`GGML_BLAS`/
   `GGML_ACCELERATE` ON) would otherwise make the core
-  `ggml-backend-reg.cpp` reference `ggml_backend_*_reg` of archives we
-  never link (undefined symbols at the final link), and the explicit
-  `OFF` also beats a sticky CMake cache from a prior GPU configure in
-  the same build dir. `GGML_ACCELERATE` (vDSP/BLAS) is pinned `OFF`
-  too: its path in `ggml-cpu` did not build on the arm64 runner and
-  would skew with `GGML_BLAS=OFF` — so the build is **pure-CPU**
-  (no vDSP, no Accelerate framework link). The `#[link Accelerate]` /
-  `framework=Accelerate` directives are now inert (kept for a future
-  vDSP revisit). cf. ci.md “macOS”.
+  `ggml-backend-reg.cpp` reference `ggml_backend_*_reg` of archives
+  we never link (undefined symbols at the final link), and the
+  explicit `OFF` also beats a sticky CMake cache from a prior GPU
+  configure in the same build dir. `GGML_ACCELERATE` (vDSP/BLAS) is
+  pinned `OFF` too: its path in `ggml-cpu` did not build on the
+  arm64 runner and would skew with `GGML_BLAS=OFF` — no vDSP, no
+  Accelerate framework link. The `#[link Accelerate]` /
+  `framework=Accelerate` directives are now inert (kept for a
+  future vDSP revisit). cf. ci.md “macOS”.
 - `rusqlite` pinned to **0.38** (last with the `bundled` feature):
   SQLite compiled into the app, no system dependency (C1/C2).
 - **Only network dependency** (C4): `reqwest` blocking + rustls (pure
