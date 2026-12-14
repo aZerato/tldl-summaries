@@ -344,7 +344,14 @@ C/C++ toolchain (the engines are vendored and compiled locally).
   references **no** CUDA *driver* API (`cu*`) → no hard load-time
   import of `nvcuda.dll`/`libcuda.so` (C3 — the binary must load on a
   GPU-less machine); the driver is dlopen'd by cublas/cudart at
-  first use. `vulkan` links the Vulkan **loader** (`vulkan`) and
+  first use. The *remaining* hard imports (`cublas`/`cublasLt`/
+   `cudart` + the `vulkan` loader), resolved at image load before any
+   Rust runs, are shipped by the installers **next to the exes**: NSIS
+   `.nsh` hook + WiX fragment under `src-tauri/bundle/` (CI overwrites
+   them with the staged dir baked in, sourced from the CI's own
+   CUDA 12.8.0 / Vulkan SDK installs) and linuxdeploy auto-bundling in
+   the AppImage - ci.md "GPU backends (F10)". `vulkan` links the Vulkan
+   **loader** (`vulkan`) and
   `metal` (macOS only) links the `Foundation`/`Metal`/`MetalKit`
   frameworks — both emitted by `build.rs`, because a *static*
   ggml archive does not propagate its own `Vulkan::Vulkan` /

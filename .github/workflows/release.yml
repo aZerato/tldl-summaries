@@ -436,9 +436,14 @@ jobs:
       # time, so the runner needs the *build* toolchains: Vulkan SDK (glslc +
       # loader) + SPIRV-Headers for Vulkan, the CUDA toolkit (nvcc + import
       # libs) for CUDA. Pinned + SHA256-verified (supply-chain, like the pinned
-      # actions). These are BUILD-time only — the *runtime* GPU libs (cublas/
-      # cudart DLLs, vulkan-1.dll) are a separate concern (docs/ci.md). macOS
-      # `metal` needs no extra toolchain (system clang++).
+      # actions). These installs are also the SOURCE of the *runtime* GPU libs:
+      # the "Stage GPU runtime libs" step copies cublas/cublasLt/cudart + the
+      # vulkan loader OUT of these exact trees into a staged dir, then overwrites
+      # the two CI-written files (NSIS .nsh / WiX .wxs) so the installers ship
+      # them (AppImage via linuxdeploy) — zero drift between what the binary
+      # links and what it loads. macOS
+      # `metal` needs no extra toolchain (system clang++) and ships no runtime
+      # lib (Metal = system frameworks).
       - name: GPU toolchains (Linux — Vulkan SDK + SPIRV-Headers + CUDA)
         if: matrix.os == 'ubuntu-22.04' && matrix.gpu != ''
         shell: bash
@@ -519,6 +524,98 @@ jobs:
           Add-Content -Path $env:GITHUB_PATH -Value "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8\bin"
 
 
+      # Stage the GPU runtime libs (F10). The binary HARD-imports
+      # cublas/cublasLt/cudart (+ vulkan-1) — resolved by the dynamic loader at
+      # image load, BEFORE any Rust runs — so the installers must ship them
+      # where the loader looks:
+      #   - NSIS  -> the step overwrites `bundle/nsh/gpu-runtime.nsh` with the
+      #             4 `File`/`Delete` directives (staged dir baked in), which
+      #             install NEXT TO the exes ($INSTDIR). `File` is a compile-
+      #             time directive — a runtime ${If} cannot guard it — so the
+      #             empty-vs-full decision is made by THIS step (the checked-
+      #             in default is the empty form);
+      #   - MSI   -> the step overwrites `bundle/wix/gpu-runtime.wxs` with the
+      #             fragment's `Component` gaining its 4 `File` entries (the
+      #             component is referenced into the product by the STATIC
+      #             `bundle > windows > wix > componentRefs` in
+      #             tauri.conf.json — so the checked-in default keeps an EMPTY
+      #             component of the same Id, never an empty fragment).
+      #             candle runs with a CLEARED env (the bundler passes only
+      #             SYSTEMROOT/TMP/TEMP/TAURI*), so NO `$(env…)` guard is
+      #             possible — the path is baked in, like the .nsh;
+      #   - AppImage -> no staging at all: the Bundle step's LD_LIBRARY_PATH
+      #             lets linuxdeploy resolve + bundle the libs itself (verified
+      #             by the post-Bundle "Verify AppImage" step).
+      # Source = the CI's OWN installs (CUDA 12.8.0 + Vulkan SDK 1.4.363.0, from
+      # the toolchain steps) — the exact libs the binary was linked against.
+      # (macOS needs nothing: Metal is system frameworks.)
+      - name: Stage GPU runtime libs (Windows)
+        if: matrix.os == 'windows-2022'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $nsh = Join-Path $env:GITHUB_WORKSPACE 'src-tauri/bundle/nsh/gpu-runtime.nsh'
+          $wxs = Join-Path $env:GITHUB_WORKSPACE 'src-tauri/bundle/wix/gpu-runtime.wxs'
+          # NOTE: the NSIS macro names are case-sensitive — the template checks
+          # `!ifmacrodef NSIS_HOOK_PREINSTALL` / `NSIS_HOOK_PREUNINSTALL`
+          # (all-caps `HOOK`). ASCII, no BOM (NSIS/WiX preprocessors).
+          if ('${{ matrix.gpu }}' -eq '') {
+            # Lever: plain CPU-only installers — the checked-in defaults ARE the
+            # empty forms (empty NSIS macros / empty WiX component), nothing to
+            # write.
+            exit 0
+          }
+          $stage = Join-Path $env:RUNNER_TEMP 'tldl-gpu-stage'
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+          $cudaBin = 'C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8\bin'
+          foreach ($n in @('cublas64_12.dll', 'cublasLt64_12.dll', 'cudart64_12.dll')) {
+            if (-not (Test-Path "$cudaBin\$n")) { throw "DLL manquante (CUDA 12.8.0) : $cudaBin\$n" }
+            Copy-Item "$cudaBin\$n" -Destination $stage
+          }
+          # `lib` (not `lib/x64`): the first dir build.rs probes, where the SDK
+          # lays the loader DLL; verify before copying, fail loud otherwise.
+          if (-not (Test-Path "$env:VULKAN_SDK\lib\vulkan-1.dll")) { throw "vulkan-1.dll introuvable sous $env:VULKAN_SDK\lib" }
+          Copy-Item "$env:VULKAN_SDK\lib\vulkan-1.dll" -Destination $stage
+          Get-ChildItem $stage | Select-Object Name, Length
+          # Overwrite the NSIS hooks with the staged dir baked in (the
+          # checked-in default is the empty form — see gpu-runtime.nsh for the
+          # full rationale).
+          $nshTpl = @(
+            '!macro NSIS_HOOK_PREINSTALL',
+            "  File `"$stage\cublas64_12.dll`"",
+            "  File `"$stage\cublasLt64_12.dll`"",
+            "  File `"$stage\cudart64_12.dll`"",
+            "  File `"$stage\vulkan-1.dll`"",
+            '!macroend',
+            '!macro NSIS_HOOK_PREUNINSTALL',
+            '  Delete "$INSTDIR\cublas64_12.dll"',
+            '  Delete "$INSTDIR\cublasLt64_12.dll"',
+            '  Delete "$INSTDIR\cudart64_12.dll"',
+            '  Delete "$INSTDIR\vulkan-1.dll"',
+            '!macroend'
+          )
+          ($nshTpl -join "`r`n") | Set-Content -Path $nsh -Encoding ascii -NoNewline
+          # Overwrite the WiX fragment the same way: the SAME component Id as
+          # the checked-in default (tauri.conf.json `componentRefs` references
+          # it STATICALLY — see gpu-runtime.wxs for the full rationale), now
+          # with its 4 File entries. No Feature here: the bundler's main.wxs
+          # links the component into its own `External` Feature.
+          $wxsTpl = @(
+            '<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">',
+            '    <Fragment>',
+            '        <DirectoryRef Id="INSTALLDIR">',
+            '            <Component Id="TldlGpuRuntimeLibs" Guid="{62B5367B-03EE-489F-A394-DB5E5A0409AB}" Win64="yes">',
+            "                <File Source=`"$stage\cublas64_12.dll`"/>",
+            "                <File Source=`"$stage\cublasLt64_12.dll`"/>",
+            "                <File Source=`"$stage\cudart64_12.dll`"/>",
+            "                <File Source=`"$stage\vulkan-1.dll`"/>",
+            '            </Component>',
+            '        </DirectoryRef>',
+            '    </Fragment>',
+            '</Wix>'
+          )
+          ($wxsTpl -join "`r`n") | Set-Content -Path $wxs -Encoding ascii -NoNewline
+
       # `tldl-llm` is a `[[bin]]` target (src/tldl_llm_bin.rs), so the app build's
       # `cargo build --bins` compiles it into `target/` and the Tauri bundler ships
       # it next to the main exe — NO pre-stage, NO `bundle.externalBin`. (Putting it
@@ -552,7 +649,43 @@ jobs:
           TLDL_GPU: ${{ matrix.gpu }}
           APPIMAGE_EXTRACT_AND_RUN: "1"
           NO_STRIP: "true"
+          # The "Stage GPU runtime libs" step (windows jobs) has already
+          # overwritten `bundle/nsh/gpu-runtime.nsh` + `bundle/wix/
+          # gpu-runtime.wxs` with the staged dir baked in (or with the empty
+          # forms on the `TLDL_GPU=""` lever) — the bundler reads those files
+          # below; no env is involved (candle runs with a cleared env).
+          # LD_LIBRARY_PATH: lets linuxdeploy RESOLVE the hard-imported
+          # libcublas.so.12 / libcublasLt.so.12 / libcudart.so.12 / libvulkan.so.1
+          # so it bundles them into the AppImage (lib/ + RUNPATH patch). Both
+          # Vulkan-SDK subdirs are exposed (the loader lands in `lib64` or
+          # `lib` — same detection as the staging step). Inert on win/macos;
+          # an empty $VULKAN_SDK (lever mode) is harmless — no such imports then.
+          LD_LIBRARY_PATH: '${{ env.VULKAN_SDK }}/lib64:${{ env.VULKAN_SDK }}/lib:/usr/local/cuda/lib64'
         run: npm run tauri build -- ${{ matrix.target }}
+
+      # F10: prove linuxdeploy actually bundled the GPU runtime libs into the
+      # AppImage (catches a silent "linuxdeploy did not bundle" regression).
+      # Extracts the image in extract-and-run mode (no /dev/fuse on the
+      # runner — same trick as the Bundle step) and requires the 4 hard-import
+      # .so files to be present. GPU jobs only: the CPU-only lever binary has
+      # no such imports, nothing to verify.
+      - name: Verify AppImage bundles the GPU runtime libs (Linux)
+        if: matrix.os == 'ubuntu-22.04' && matrix.gpu != ''
+        shell: bash
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: |
+          set -euo pipefail
+          img=$(ls src-tauri/target/release/bundle/appimage/*.AppImage)
+          "$img" --appimage-extract >/dev/null
+          extracted="${img}.extracted"
+          for n in libcublas.so.12 libcublasLt.so.12 libcudart.so.12 libvulkan.so.1; do
+            if ! find "$extracted" -name "$n" | grep -q .; then
+              echo "$n absent from the AppImage"
+              exit 1
+            fi
+          done
+          echo "AppImage bundles the 4 GPU runtime libs — OK"
 
       # Create/update the single *draft* release and attach this OS's installers.
       # `fail-fast: false` keeps the other OS jobs running if one fails.

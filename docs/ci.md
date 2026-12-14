@@ -228,20 +228,82 @@ falls back to CPU, so one binary serves GPU and GPU-less machines.
   SASS+PTX each, CMake-3.22-compatible.
 - **macOS `metal`** needs no extra toolchain (system `clang++`).
 
-These are **build-time only**. The *runtime* GPU libs (the
-`cublas`/`cudart` DLLs, the `vulkan-1` loader) are a **separate,
-pending** concern — the binary must *load* on a GPU-less machine
-(C3), and the hard imports of `ggml-cuda`/`ggml-vulkan` are resolved
-at image-load, before any Rust code runs. `build.rs` pins
-`GGML_CUDA_NO_VMM=ON` so `ggml-cuda` references **no** CUDA *driver*
-API (`cu*`) — no hard `nvcuda.dll`/`libcuda.so` import (the driver is
-dlopen'd by cublas/cudart at first use). See architecture.md §10
-“GPU optional (F10)”.
+These are **build-time** toolchains — but they are also the **source**
+of the *runtime* GPU libs, which the installers bundle (below): the
+"Stage GPU runtime libs" step (Windows) copies `cublas`/`cublasLt`/
+`cudart` + the `vulkan` loader **out of these exact installs** into a
+staged dir — zero drift between what the binary links and what it
+loads.
+
+**Runtime GPU libs — bundled in the installers.** The GPU binaries
+*hard-import* `cublas64_12`/`cublasLt64_12`/`cudart64_12` (+ `vulkan-1`)
+(Linux: the `libcublas.so.12`/`libcublasLt.so.12`/`libcudart.so.12`
+trio + `libvulkan.so.1`): the dynamic loader resolves them at image
+load, **before any Rust code runs**, so the installers must place them
+where the loader looks — the *exe's own directory* (search n°1 on
+Windows), not the resources tree (`<exe>\_up_`, never searched).
+`build.rs` pins `GGML_CUDA_NO_VMM=ON`, so the only hard imports are
+these 4 (+ system) — **no** CUDA *driver* import (`nvcuda.dll`/
+`libcuda.so`); the driver is dlopen'd by cublas/cudart at first use,
+which is what lets the binary *load* on a GPU-less machine (C3).
+Per-OS mechanism (all wired in `tauri.conf.json` + the two files under
+`src-tauri/bundle/`):
+
+- **NSIS** — `bundle/nsh/gpu-runtime.nsh`, via
+  `bundle > windows > nsis > installerHooks`.
+  `NSIS_HOOK_PREINSTALL` fires in `Section Install` right after
+  `SetOutPath $INSTDIR` → the 4 DLLs land **next to the exe**;
+  `NSIS_HOOK_PREUNINSTALL` (start of `Section Uninstall`) `Delete`s
+  them, so uninstall leaves no orphans.
+- **MSI** — `bundle/wix/gpu-runtime.wxs`, via
+  `bundle > windows > wix > fragmentPaths`. A WiX **fragment**:
+  `DirectoryRef INSTALLDIR` (defined in the bundler's `main.wxs` =
+  `ProgramFiles\<product>`) + `Component` `TldlGpuRuntimeLibs` (the 4
+  `File`s). The fragment's contents are pulled into the product only
+  when a `*Ref` links them in: `tauri.conf.json`'s STATIC
+  `bundle > windows > wix > componentRefs` (`["TldlGpuRuntimeLibs"]`)
+  renders a `<ComponentRef>` into the bundler's `External` Feature.
+  A self-contained Feature inside the fragment would NOT work — light
+  excludes an unreferenced fragment (silently, byte-identical MSI).
+- **AppImage** — no custom step: the Bundle step exports
+  `LD_LIBRARY_PATH=$VULKAN_SDK/{lib64,lib}:/usr/local/cuda/lib64`
+  (both Vulkan-SDK subdirs, since the loader lands in either) so
+  **linuxdeploy** (run by the Tauri bundler) resolves the hard
+  DT_NEEDED libs and bundles them into the image's `lib/` (+ RUNPATH
+  patch) — exactly the libs from the CI installs. A post-Bundle
+  "Verify AppImage" step extracts the image and requires the 4 `.so`s
+  to be present (catches a silent "linuxdeploy did not bundle").
+- **macOS DMG** — nothing to bundle: Metal is system frameworks.
+
+**Why the two Windows files are CI-written (no env, no guard).** There is
+no runtime guard — and none is possible:
+- NSIS `File` is a **compile-time** directive; a runtime `${If}` cannot
+  guard it (makensis would try to embed a file that doesn't exist), and
+  the preprocessor `!if` is illegal inside a `!macro` body. So the
+  empty-vs-full decision is made by the bundling process itself.
+- The Tauri bundler runs **candle with a CLEARED environment** (only
+  `SYSTEMROOT`/`TMP`/`TEMP`/`TAURI*` pass through), so a
+  `<?if $(env.…)>` guard can never resolve either.
+
+Hence the "Stage GPU runtime libs (Windows)" step **overwrites both
+files** — but on **GPU jobs only** — baking the staged dir in:
+- GPU job (`matrix.gpu != ''`): the `.nsh` gets the 4 `File`/`Delete`
+  directives; the `.wxs`' component gets its 4 `File` entries;
+- CPU-only job (the `TLDL_GPU=""` lever): it writes **nothing** — the
+  checked-in defaults ARE the empty forms (empty NSIS macros / empty
+  WiX component), so both installers build plain.
+
+The static `componentRefs` reference must resolve on EVERY build,
+which is why the checked-in WiX default keeps an EMPTY component of
+the same Id rather than an empty fragment.
 
 **Revert lever**: the toolchain steps and the backends are driven by
-one value — set the matrix `gpu` to `''` for a pure-CPU binary
-(viable, lean) without touching the steps (they gate on
-`matrix.gpu != ''`).
+one value — set the matrix `gpu` to `''` for a pure-CPU binary (viable,
+lean) without touching the steps (they gate on `matrix.gpu != ''`).
+The staging step then does nothing, so the checked-in empty forms
+build plain-CPU NSIS/MSI installers (and the binary has no hard
+imports → the AppImage bundles nothing). macOS `metal` is unaffected
+either way.
 
 ## Publishing a draft
 

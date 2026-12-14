@@ -45,6 +45,19 @@
     ],
     "targets": ["nsis", "msi", "dmg", "appimage"],
     "category": "Utility",
-    "shortDescription": "Synthèse locale : transcription + résumé, 100 % hors ligne"
+    "shortDescription": "Synthèse locale : transcription + résumé, 100 % hors ligne",
+    "windows": {
+      "nsis": {
+        "installerHooks": "bundle/nsh/gpu-runtime.nsh"
+      },
+      "wix": {
+        "fragmentPaths": [
+          "bundle/wix/gpu-runtime.wxs"
+        ],
+        "componentRefs": [
+          "TldlGpuRuntimeLibs"
+        ]
+      }
+    }
   }
 }
