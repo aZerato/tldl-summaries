@@ -353,9 +353,9 @@ C/C++ toolchain (the engines are vendored and compiled locally).
    the AppImage - ci.md "GPU backends (F10)". `vulkan` links the Vulkan
    **loader** (`vulkan`) and
   `metal` (macOS only) links the `Foundation`/`Metal`/`MetalKit`
-  frameworks — both emitted by `build.rs`, because a *static*
+  frameworks **and** the ObjC runtime (`libobjc`) — all emitted by `build.rs`, because a *static*
   ggml archive does not propagate its own `Vulkan::Vulkan` /
-  framework links to the final link (undefined `vk*` / `MTL*`
+  framework links to the final link (undefined `vk*` / `MTL*` / `_objc_*`
   symbols otherwise). `vulkan`'s `VULKAN_SDK` env is read by
   `build.rs` for the `rustc-link-search` of the loader's
   `lib`/`lib64` folder (same env the vendored ggml CMake reads).

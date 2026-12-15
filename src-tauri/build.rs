@@ -265,16 +265,19 @@ fn main() {
     }
     // F10: Metal (macOS): ggml-metal's objects reference the
     // Metal/MetalKit/Foundation frameworks (ObjC classes, e.g.
-    // `MTLCreateSystemDefaultDevice`). ggml-metal's CMake links them
-    // into its *static* archive — that propagates to no one; the final
-    // link (both binaries) must carry them, else undefined `MTL*`
-    // symbols. `GGML_METAL_EMBED_LIBRARY` defaults to `GGML_METAL`
-    // (ON here) -> the metallib is source-embedded: the frameworks
-    // above (macOS ships them) are the only runtime requirement.
+    // `MTLCreateSystemDefaultDevice`) AND the ObjC runtime (`_objc_retain`
+    // & co. — the `.m` sources don't auto-link `libobjc.A.dylib` outside
+    // Xcode). ggml-metal's CMake links them into its *static* archive —
+    // that propagates to no one; the final link (both binaries) must
+    // carry them, else undefined `MTL*` / `_objc_*` symbols.
+    // `GGML_METAL_EMBED_LIBRARY` defaults to `GGML_METAL` (ON here) ->
+    // the metallib is source-embedded: the frameworks + libobjc above
+    // (macOS ships them) are the only runtime requirement.
     if gpu.metal() {
         println!("cargo:rustc-link-lib=framework=Foundation");
         println!("cargo:rustc-link-lib=framework=Metal");
         println!("cargo:rustc-link-lib=framework=MetalKit");
+        println!("cargo:rustc-link-lib=dylib=objc");
     }
     // F10: the Vulkan *loader* (`libvulkan.so` / the `vulkan-1.dll`
     // import): the `ggml-vulkan` archives reference the `vk*` API;

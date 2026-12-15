@@ -172,9 +172,9 @@ targets, so by default the bundler would ship them too. They are
   vDSP revisit). `build.rs` links the `Foundation`/`Metal`/`MetalKit`
   frameworks into **both** binaries (ggml-metal's CMake links them
   into a *static* archive, which propagates to no one — the final
-  link must carry them, else undefined `MTL*` symbols); the metallib
+  link must carry them, else undefined `MTL*` symbols) and the ObjC runtime (`libobjc`) — the `.m` sources reference `_objc_retain`/`_objc_release` that clang does not auto-link outside Xcode; the metallib
   is **source-embedded** (`GGML_METAL_EMBED_LIBRARY` defaults to
-  `GGML_METAL`), so the frameworks (macOS-shipped) are the only
+  `GGML_METAL`), so the frameworks + `libobjc` (macOS-shipped) are the only
   runtime requirement. cf. architecture.md §10 “GPU optional (F10)”.
   The **deployment target** is pinned `11.0`: the C++ engines use
   `std::filesystem` (`ggml-backend-dl.cpp`), which needs **10.15+**,
@@ -217,10 +217,14 @@ falls back to CPU, so one binary serves GPU and GPU-less machines.
   to `CMAKE_PREFIX_PATH`, so it is installed *into* the SDK prefix
   (header-only, tag `vulkan-sdk-1.4.363.0` = the SDK's commit).
 - **CUDA toolkit 12.8.0** — `nvcc` + the import libs. `cuda` is a
-  **hard** build dep (CMake `FATAL_ERROR` without it): the
-  `.run`/`.exe` (SHA256-verified) installed to `/usr/local/cuda`
-  (Linux) / `C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8`
-  (Windows). `CUDA_PATH` + `VULKAN_SDK` are persisted for the Bundle
+  **hard** build dep (CMake `FATAL_ERROR` without it). Linux:
+  the self-contained **`deb (local)`** repo (SHA256-verified) —
+  `dpkg -i` + a pinned `apt-get install cuda-toolkit-12-8` into
+  `/usr/local/cuda-12.8` (a `/usr/local/cuda` symlink is ensured);
+  Windows: the `.exe` (SHA256-verified) into
+  `C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8`
+  (the runtime DLLs land in `bin\x64`). `CUDA_PATH` + `VULKAN_SDK`
+  are persisted for the Bundle
   step; `glslc`/`nvcc` are put on that step's `PATH`.
 - **`TLDL_CUDA_ARCHS=75;80;86;89;90`** — a lean modern-NVIDIA set:
   no `native`/Blackwell probing (a GPU-less runner would else do a

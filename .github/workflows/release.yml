@@ -463,9 +463,36 @@ jobs:
           cmake -S /tmp/spirv -B /tmp/spirv-b -DSPIRV_HEADERS_INSTALL=ON -DCMAKE_INSTALL_PREFIX="$SDK"
           cmake --build /tmp/spirv-b --target install
           # --- CUDA toolkit 12.8.0 (nvcc + lib64 import libs) ---
-          curl -fsSL -o cuda.run "https://developer.download.nvidia.com/compute/cuda/12.8.0/local_installers/cuda_12.8.0_570.86.10_linux.run"
-          echo "610867dcd6d94c4e36c4924f1d01b9db28ec08164e8af6c764f21b84200695f8  cuda.run" | sha256sum -c -
-          sh cuda.run --toolkit --silent --override
+          # `deb (local)`: a self-contained local apt repo (every 12.8.x
+          # .deb inside, SHA256-verified like the other toolchains). The
+          # metapackage `cuda-toolkit-12-8` pins the 12.8.0 branch: nvcc
+          # (cuda-compiler-12-8) + libcublas/Lt + libcudart
+          # (cuda-libraries-12-8) land in /usr/local/cuda-12.8 with the
+          # /usr/local/cuda symlink — the same layout the .run used (the
+          # .run's own log is unavailable on the runner when it fails,
+          # and the deb is the documented deterministic alternative).
+          curl -fsSL -o cuda-repo.deb "https://developer.download.nvidia.com/compute/cuda/12.8.0/local_installers/cuda-repo-ubuntu2204-12-8-local_12.8.0-570.86.10-1_amd64.deb"
+          echo "631aa73c3816ef0fdcc414840e1df281dac506a506157ab3ae81941075c811f4  cuda-repo.deb" | sha256sum -c -
+          sudo dpkg -i cuda-repo.deb
+          sudo cp /var/cuda-repo-ubuntu2204-12-8-local/cuda-485B8195-keyring.gpg /usr/share/keyrings/
+          sudo apt-get update
+          # `=12.8.0-1` pins the metapackage; its deps (compiler + libraries)
+          # resolve inside this frozen self-contained repo (SHA256-pinned),
+          # so the result is deterministic.
+          sudo apt-get install -y cuda-toolkit-12-8=12.8.0-1
+          # The deb lands the toolkit in /usr/local/cuda-12.8; make sure the
+          # /usr/local/cuda the rest of the pipeline reads (CUDA_PATH,
+          # LD_LIBRARY_PATH) points at it.
+          [ -e /usr/local/cuda ] || sudo ln -s /usr/local/cuda-12.8 /usr/local/cuda
+          # Verify the EXACT artifacts the pipeline consumes — fail loud rather
+          # than ship an AppImage missing a hard-import .so (the 4 runtime libs
+          # the "Verify AppImage" step later proves are bundled).
+          [ -x /usr/local/cuda/bin/nvcc ] || { echo "nvcc missing in /usr/local/cuda/bin"; ls -la /usr/local/cuda-12.8/bin 2>/dev/null || true; exit 1; }
+          for f in libcublas.so.12 libcublasLt.so.12 libcudart.so.12; do
+            [ -f "/usr/local/cuda/lib64/$f" ] || { echo "missing $f in /usr/local/cuda/lib64"; ls -la /usr/local/cuda/lib64 | grep -iE 'cublas|cudart' || true; exit 1; }
+          done
+          /usr/local/cuda/bin/nvcc --version | head -1
+          echo "CUDA runtime libs OK: libcublas/Lt/cudart present in /usr/local/cuda/lib64"
           # Persist for the Bundle step (build.rs reads VULKAN_SDK / CUDA_PATH /
           # TLDL_CUDA_ARCHS; glslc + nvcc must be on the Bundle step's PATH).
           # Plain CUDA archs (no `-real`/`-virtual` suffix): SASS+PTX each,
@@ -567,10 +594,15 @@ jobs:
           }
           $stage = Join-Path $env:RUNNER_TEMP 'tldl-gpu-stage'
           New-Item -ItemType Directory -Path $stage -Force | Out-Null
-          $cudaBin = 'C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8\bin'
+          # `bin\x64` is where the Windows CUDA toolkit lays its DLLs
+          # (`bin` itself holds only the host tools' stubs); probe `x64`
+          # first, plain `bin` as fallback, fail loud if neither has it.
+          $cudaRoot = 'C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8'
+          $cudaBinDirs = @("$cudaRoot\bin\x64", "$cudaRoot\bin")
           foreach ($n in @('cublas64_12.dll', 'cublasLt64_12.dll', 'cudart64_12.dll')) {
-            if (-not (Test-Path "$cudaBin\$n")) { throw "DLL manquante (CUDA 12.8.0) : $cudaBin\$n" }
-            Copy-Item "$cudaBin\$n" -Destination $stage
+            $src = $cudaBinDirs | Where-Object { Test-Path "$_\$n" } | Select-Object -First 1
+            if (-not $src) { throw "DLL manquante (CUDA 12.8.0) : $n introuvable sous $($cudaBinDirs -join ' ou ')" }
+            Copy-Item "$src\$n" -Destination $stage
           }
           # `lib` (not `lib/x64`): the first dir build.rs probes, where the SDK
           # lays the loader DLL; verify before copying, fail loud otherwise.
