@@ -288,7 +288,11 @@ fn main() {
     // reads for configure.
     if gpu.vulkan() {
         if let Ok(sdk) = env::var("VULKAN_SDK") {
-            for sub in ["lib", "lib/x64", "lib64"] {
+            // Linux: the loader is NESTED at `<SDK>/lib/VulkanLoader/lib/`
+            // (probe of the 1.4.363.0 tarball); Windows: `vulkan-1.dll` at
+            // the top `lib`. Probe the nested path first, then the plain
+            // `lib`/`lib64`/`lib/x64` (other SDK layouts / the Windows tree).
+            for sub in ["lib/VulkanLoader/lib", "lib", "lib/x64", "lib64"] {
                 let d = Path::new(&sdk).join(sub);
                 if d.exists() {
                     println!("cargo:rustc-link-search=native={}", d.display());
@@ -451,6 +455,12 @@ fn build_llama(
     }
     if gpu.vulkan() {
         args.push(cfg("GGML_VULKAN", "ON"));
+        // `ggml-vulkan`'s `find_package(Vulkan)` resolves the *loader*; in
+        // CI it found the version (header) but not the library. Anchor it
+        // explicitly if we can locate `libvulkan.so` (see `vulkan_loader_lib`).
+        if let Some(lib) = vulkan_loader_lib() {
+            args.push(format!("-DVulkan_LIBRARY={}", lib.display()));
+        }
     }
     // CPU base (always on) needs nothing: the base above already pins
     // every unlinked backend OFF (sticky cache included).
@@ -639,6 +649,31 @@ fn cuda_lib_dir() -> Option<std::path::PathBuf> {
     }
 }
 
+/// The Vulkan *loader* (`libvulkan.so`) — an explicit `Vulkan_LIBRARY`
+/// anchor for `ggml-vulkan`'s `find_package(Vulkan)`. In CI the version/
+/// header resolved (from `VULKAN_SDK` on the include path) but the
+/// library did not, because on Linux the loader is NESTED at
+/// `<SDK>/lib/VulkanLoader/lib/libvulkan.so` — a path `find_library`
+/// (driven by `CMAKE_PREFIX_PATH=VULKAN_SDK`, which searches `<prefix>/lib`)
+/// never reaches. Pre-filling the `Vulkan_LIBRARY` cache var short-circuits
+/// `find_library` (documented CMake behavior: no search if the var is set),
+/// so `FindVulkan` then only verifies the file. `libvulkan.so` / `libvulkan.so.1`
+/// (the soname symlink or its parent — both link). On Windows / macOS the
+/// loader is not a `libvulkan.so` here, so this returns `None` (the loader
+/// resolves on its own there — no anchoring needed).
+fn vulkan_loader_lib() -> Option<std::path::PathBuf> {
+    let sdk = env::var_os("VULKAN_SDK")?;
+    for sub in ["lib/VulkanLoader/lib", "lib", "lib64"] {
+        for name in ["libvulkan.so", "libvulkan.so.1"] {
+            let p = Path::new(&sdk).join(sub).join(name);
+            if p.exists() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
 /// `CUDA_CUDART` anchoring for `TLDL_GPU=cuda` under Windows.
 ///
 /// With the GNU toolchain (x86_64-pc-windows-gnu), `FindCUDAToolkit`
@@ -762,6 +797,12 @@ fn build_whisper(
     }
     if gpu.vulkan() {
         args.push(cfg("GGML_VULKAN", "ON"));
+        // `ggml-vulkan`'s `find_package(Vulkan)` resolves the *loader*; in
+        // CI it found the version (header) but not the library. Anchor it
+        // explicitly if we can locate `libvulkan.so` (see `vulkan_loader_lib`).
+        if let Some(lib) = vulkan_loader_lib() {
+            args.push(format!("-DVulkan_LIBRARY={}", lib.display()));
+        }
     }
     // CPU base (always on) needs nothing: the base above already pins
     // every unlinked backend OFF (sticky cache included).

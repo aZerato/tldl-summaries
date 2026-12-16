@@ -353,12 +353,18 @@ C/C++ toolchain (the engines are vendored and compiled locally).
    the AppImage - ci.md "GPU backends (F10)". `vulkan` links the Vulkan
    **loader** (`vulkan`) and
   `metal` (macOS only) links the `Foundation`/`Metal`/`MetalKit`
-  frameworks **and** the ObjC runtime (`libobjc`) — all emitted by `build.rs`, because a *static*
-  ggml archive does not propagate its own `Vulkan::Vulkan` /
-  framework links to the final link (undefined `vk*` / `MTL*` / `_objc_*`
-  symbols otherwise). `vulkan`'s `VULKAN_SDK` env is read by
-  `build.rs` for the `rustc-link-search` of the loader's
-  `lib`/`lib64` folder (same env the vendored ggml CMake reads).
+  frameworks **and** the ObjC runtime (`libobjc`) — carried
+  **in-source** (`#[link]` in `src/asr/mod.rs` +
+  `src/tldl_llm_bin.rs`, both binaries), because a *static*
+  ggml archive propagates none of it (undefined `MTL*` /
+  `_objc_*`) and the build script's link directives do not
+  reach the `tldl-llm` binary's link line (only in-source
+  `#[link]` does). `vulkan`'s `VULKAN_SDK` env is read by
+  `build.rs` for the `rustc-link-search` of the loader — NESTED
+  at `<SDK>/lib/VulkanLoader/lib/` on Linux (a path
+  `find_library` never reaches, so `find_package(Vulkan)` is
+  anchored with an explicit `-DVulkan_LIBRARY`) — same env the
+  vendored ggml CMake reads.
 - **Running GPU dev (Windows)**: `npm run dev:gpu` → wrapper
   `src-tauri/scripts/dev-gpu.ps1`: re-loads the captured VS env
   (`vscmd_env.txt`, to be regenerated if the Build Tools move), sets

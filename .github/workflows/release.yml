@@ -594,15 +594,20 @@ jobs:
           }
           $stage = Join-Path $env:RUNNER_TEMP 'tldl-gpu-stage'
           New-Item -ItemType Directory -Path $stage -Force | Out-Null
-          # `bin\x64` is where the Windows CUDA toolkit lays its DLLs
-          # (`bin` itself holds only the host tools' stubs); probe `x64`
-          # first, plain `bin` as fallback, fail loud if neither has it.
+          # The runtime DLLs' exact folder is install-dependent (the silent
+          # `.exe` may lay them under `bin`, `bin\x64`, or a third spot) —
+          # so RECURSIVE-SEARCH under the CUDA root rather than assume a
+          # folder; on a miss, DUMP every `*.dll` of the tree so the real
+          # layout is visible in the log (and the fix is a one-liner).
           $cudaRoot = 'C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8'
-          $cudaBinDirs = @("$cudaRoot\bin\x64", "$cudaRoot\bin")
           foreach ($n in @('cublas64_12.dll', 'cublasLt64_12.dll', 'cudart64_12.dll')) {
-            $src = $cudaBinDirs | Where-Object { Test-Path "$_\$n" } | Select-Object -First 1
-            if (-not $src) { throw "DLL manquante (CUDA 12.8.0) : $n introuvable sous $($cudaBinDirs -join ' ou ')" }
-            Copy-Item "$src\$n" -Destination $stage
+            $hit = Get-ChildItem -Path $cudaRoot -Filter $n -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $hit) {
+              Write-Output "=== $n introuvable sous $cudaRoot — tous les *.dll du tree : ==="
+              Get-ChildItem -Path $cudaRoot -Filter '*.dll' -Recurse -ErrorAction SilentlyContinue | ForEach-Object { Write-Output $_.FullName }
+              throw "DLL manquante (CUDA 12.8.0) : $n introuvable sous $cudaRoot"
+            }
+            Copy-Item $hit.FullName -Destination $stage
           }
           # `lib` (not `lib/x64`): the first dir build.rs probes, where the SDK
           # lays the loader DLL; verify before copying, fail loud otherwise.

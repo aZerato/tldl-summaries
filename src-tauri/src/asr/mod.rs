@@ -128,6 +128,27 @@ extern "C" {}
 #[cfg(tldl_gpu_metal)]
 #[link(name = "ggml-metal", kind = "static")]
 extern "C" {}
+// Metal + ObjC runtime: `ggml-metal`'s `.m` objects reference the
+// Metal/MetalKit/Foundation frameworks (`_MTLCopyAllDevices`,
+// `MTLCreateSystemDefaultDevice`, …) AND the ObjC runtime
+// (`_objc_retain`/`_objc_msgSend`/…) — clang does not auto-link `libobjc`
+// outside Xcode, and the *static* archive propagates none of it. Carried
+// HERE, *after* `ggml-metal` (link order: the archive, then its dylib deps)
+// — the working in-source pattern (cf. `cudart`/`cublas` above); the build
+// script's `framework=`/`dylib=objc` are a double measure. Default `dylib`
+// kind → `-lobjc` → `libobjc.A.dylib` (macOS-shipped).
+#[cfg(tldl_gpu_metal)]
+#[link(name = "objc")]
+extern "C" {}
+#[cfg(tldl_gpu_metal)]
+#[link(name = "Foundation", kind = "framework")]
+extern "C" {}
+#[cfg(tldl_gpu_metal)]
+#[link(name = "Metal", kind = "framework")]
+extern "C" {}
+#[cfg(tldl_gpu_metal)]
+#[link(name = "MetalKit", kind = "framework")]
+extern "C" {}
 
 /// Whisper engine (RAII handle; the C++ is freed on drop).
 struct Engine {

@@ -58,6 +58,29 @@ extern "C" {}
 #[cfg(tldl_gpu_metal)]
 #[link(name = "tldl_ggml-metal", kind = "static")]
 extern "C" {}
+// Metal + ObjC runtime: `tldl_ggml-metal`'s `.m` objects reference the
+// Metal/MetalKit/Foundation frameworks (`_MTLCopyAllDevices`,
+// `MTLCreateSystemDefaultDevice`, …) AND the ObjC runtime
+// (`_objc_retain`/`_objc_msgSend`/…) — clang does not auto-link `libobjc`
+// outside Xcode, and the *static* archive propagates none of it. Carried
+// HERE, *after* `tldl_ggml-metal` (link order: the archive, then its dylib
+// deps) — the WORKING in-source pattern (cf. `cudart`/`cublas` above, cf.
+// `Accelerate` below): the build script's `framework=`/`dylib=objc` do
+// NOT reach *this* binary's link line (the `stdc++` note, lines below —
+// the link command adds `Accelerate` but not `Metal`, empirically).
+// Default `dylib` kind → `-lobjc` → `libobjc.A.dylib` (macOS-shipped).
+#[cfg(tldl_gpu_metal)]
+#[link(name = "objc")]
+extern "C" {}
+#[cfg(tldl_gpu_metal)]
+#[link(name = "Foundation", kind = "framework")]
+extern "C" {}
+#[cfg(tldl_gpu_metal)]
+#[link(name = "Metal", kind = "framework")]
+extern "C" {}
+#[cfg(tldl_gpu_metal)]
+#[link(name = "MetalKit", kind = "framework")]
+extern "C" {}
 
 // C++ runtime: the ggml/llama objects reference `operator new`,
 // `__gxx_personality_seh0`, … — on the GNU target, Rust does not link

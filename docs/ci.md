@@ -169,12 +169,18 @@ targets, so by default the bundler would ship them too. They are
   `GGML_ACCELERATE` (vDSP/BLAS) path in `ggml-cpu` did not build on
   the arm64 runner, so vDSP is off (the `#[link Accelerate]` /
   `framework=Accelerate` directives are now inert — kept for a future
-  vDSP revisit). `build.rs` links the `Foundation`/`Metal`/`MetalKit`
-  frameworks into **both** binaries (ggml-metal's CMake links them
-  into a *static* archive, which propagates to no one — the final
-  link must carry them, else undefined `MTL*` symbols) and the ObjC runtime (`libobjc`) — the `.m` sources reference `_objc_retain`/`_objc_release` that clang does not auto-link outside Xcode; the metallib
-  is **source-embedded** (`GGML_METAL_EMBED_LIBRARY` defaults to
-  `GGML_METAL`), so the frameworks + `libobjc` (macOS-shipped) are the only
+  vDSP revisit). The `Foundation`/`Metal`/`MetalKit` frameworks and the
+  ObjC runtime (`libobjc`) are carried **in-source** (as `#[link]` in
+  `src/asr/mod.rs` + `src/tldl_llm_bin.rs`, in **both** binaries): the
+  ggml-metal *static* archive references `MTL*` + `_objc_retain`/
+  `_objc_release`/… that it does not propagate (clang does not
+  auto-link `libobjc` outside Xcode), and the build script'
+  `framework=`/`dylib=objc` do **not** reach the `tldl-llm` binary's
+  link line (empirically that link carries the in-source `Accelerate`
+  but not the build-script `Metal`) — only the in-source `#[link]`
+  does. The metallib is **source-embedded** (`GGML_METAL_EMBED_LIBRARY`
+  defaults to `GGML_METAL`), so the frameworks + `libobjc`
+  (macOS-shipped) are the only
   runtime requirement. cf. architecture.md §10 “GPU optional (F10)”.
   The **deployment target** is pinned `11.0`: the C++ engines use
   `std::filesystem` (`ggml-backend-dl.cpp`), which needs **10.15+**,
@@ -211,7 +217,12 @@ falls back to CPU, so one binary serves GPU and GPU-less machines.
   the `vulkan_sdk.tar.xz` (SHA256-verified) extracted to
   `/opt/1.4.363.0/x86_64`; Windows: the `vulkansdk-windows-X64-
   1.4.363.0.exe` silent install (`--root`, invoked as `& ".\<exe>"` —
-  a *bare* name is resolved against the PATH only, not the CWD).
+  a *bare* name is resolved against the PATH only, not the CWD). On
+  Linux the *loader* (`libvulkan.so`) is NESTED at
+  `<SDK>/lib/VulkanLoader/lib/` — a path `find_library` (driven by
+  `CMAKE_PREFIX_PATH=VULKAN_SDK`) never reaches, so `build.rs` anchors
+  `find_package(Vulkan)` with an explicit `-DVulkan_LIBRARY` and adds
+  that nested folder to the final-link search path.
 - **SPIRV-Headers** — `ggml-vulkan` needs `find_package(SPIRV-Headers
   CONFIG REQUIRED)`; the vendored ggml CMake appends `$ENV{VULKAN_SDK}`
   to `CMAKE_PREFIX_PATH`, so it is installed *into* the SDK prefix
@@ -223,7 +234,8 @@ falls back to CPU, so one binary serves GPU and GPU-less machines.
   `/usr/local/cuda-12.8` (a `/usr/local/cuda` symlink is ensured);
   Windows: the `.exe` (SHA256-verified) into
   `C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8`
-  (the runtime DLLs land in `bin\x64`). `CUDA_PATH` + `VULKAN_SDK`
+  (the runtime DLLs' exact folder is install-dependent — the
+  staging step locates them by recursive search, not a fixed path). `CUDA_PATH` + `VULKAN_SDK`
   are persisted for the Bundle
   step; `glslc`/`nvcc` are put on that step's `PATH`.
 - **`TLDL_CUDA_ARCHS=75;80;86;89;90`** — a lean modern-NVIDIA set:
