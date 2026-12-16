@@ -259,7 +259,11 @@ of the *runtime* GPU libs, which the installers bundle (below): the
 "Stage GPU runtime libs" step (Windows) copies `cublas`/`cublasLt`/
 `cudart` + the `vulkan` loader **out of these exact installs** into a
 staged dir — zero drift between what the binary links and what it
-loads.
+loads. The Windows loader (`vulkan-1.dll`) lives in the SDK's `bin\`
+(NOT `lib\`, which holds the `vulkan.lib` *import* lib — a different
+file), so the step locates it by RECURSIVE search under `VULKAN_SDK`;
+a miss dumps every `*.dll` of the tree so a layout change is a
+one-line fix.
 
 **Runtime GPU libs — bundled in the installers.** The GPU binaries
 *hard-import* `cublas64_12`/`cublasLt64_12`/`cudart64_12` (+ `vulkan-1`)

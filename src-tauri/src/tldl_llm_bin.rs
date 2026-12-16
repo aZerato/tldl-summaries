@@ -46,14 +46,36 @@ extern "C" {}
 #[cfg(tldl_gpu_cuda)]
 #[link(name = "tldl_ggml-cuda", kind = "static")]
 extern "C" {}
-#[cfg(tldl_gpu_cuda)]
+// CUDA import libs — `kind` OS-dependent (see `src/asr/mod.rs` for the
+// full rationale): Windows `static` (the import libs `cudart.lib`/
+// `cublas.lib` in `lib/x64`); GNU `dylib` (the shared `libcudart.so`/
+// `libcublas.so` in `lib64`, via `-lcudart`/`-lcublas` — a `static` link
+// would look for the absent `libcudart.a`/`libcublas.a`). `cublasLt` is
+// not linked: `libcublas` carries the load-time dep; the installers
+// bundle it (the staging step).
+#[cfg(all(tldl_gpu_cuda, target_os = "windows"))]
 #[link(name = "cudart", kind = "static")]
 extern "C" {}
-#[cfg(tldl_gpu_cuda)]
+#[cfg(all(tldl_gpu_cuda, target_os = "windows"))]
 #[link(name = "cublas", kind = "static")]
+extern "C" {}
+#[cfg(all(tldl_gpu_cuda, not(target_os = "windows")))]
+#[link(name = "cudart", kind = "dylib")]
+extern "C" {}
+#[cfg(all(tldl_gpu_cuda, not(target_os = "windows")))]
+#[link(name = "cublas", kind = "dylib")]
 extern "C" {}
 #[cfg(tldl_gpu_vulkan)]
 #[link(name = "tldl_ggml-vulkan", kind = "static")]
+extern "C" {}
+// Vulkan *loader* (`libvulkan.so` / `vulkan-1.dll`): the `tldl_ggml-vulkan`
+// archive references the `vk*` API; the *static* archive propagates none
+// of it, and the build script's `dylib=vulkan` does not reach *this*
+// binary's link line (only in-source `#[link]` does — cf. the Metal
+// `#[link]`s below). `dylib` (OS-independent): `-lvulkan` finds
+// `libvulkan.so` (GNU) / `vulkan.lib` (the Windows import lib).
+#[cfg(tldl_gpu_vulkan)]
+#[link(name = "vulkan", kind = "dylib")]
 extern "C" {}
 #[cfg(tldl_gpu_metal)]
 #[link(name = "tldl_ggml-metal", kind = "static")]

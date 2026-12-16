@@ -645,10 +645,19 @@ jobs:
             }
             Copy-Item $hit.FullName -Destination $stage
           }
-          # `lib` (not `lib/x64`): the first dir build.rs probes, where the SDK
-          # lays the loader DLL; verify before copying, fail loud otherwise.
-          if (-not (Test-Path "$env:VULKAN_SDK\lib\vulkan-1.dll")) { throw "vulkan-1.dll introuvable sous $env:VULKAN_SDK\lib" }
-          Copy-Item "$env:VULKAN_SDK\lib\vulkan-1.dll" -Destination $stage
+          # The Windows SDK lays the LOADER `vulkan-1.dll` in `bin\` (NOT
+          # `lib\` — `lib\` holds `vulkan.lib`, the *import* lib, a DIFFERENT
+          # file). The exact folder is install-dependent, so RECURSIVE-SEARCH
+          # under the SDK root (same strategy as the CUDA DLLs above); on a
+          # miss, DUMP every `*.dll` of the tree so the real layout is visible
+          # in the log (and the fix is a one-liner).
+          $vk = Get-ChildItem -Path $env:VULKAN_SDK -Filter 'vulkan-1.dll' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $vk) {
+            Write-Output "=== vulkan-1.dll introuvable sous $env:VULKAN_SDK — tous les *.dll du tree : ==="
+            Get-ChildItem -Path $env:VULKAN_SDK -Filter '*.dll' -Recurse -ErrorAction SilentlyContinue | ForEach-Object { Write-Output $_.FullName }
+            throw "DLL manquante (Vulkan SDK) : vulkan-1.dll introuvable sous $env:VULKAN_SDK"
+          }
+          Copy-Item $vk.FullName -Destination $stage
           Get-ChildItem $stage | Select-Object Name, Length
           # Overwrite the NSIS hooks with the staged dir baked in (the
           # checked-in default is the empty form — see gpu-runtime.nsh for the
