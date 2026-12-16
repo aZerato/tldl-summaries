@@ -504,7 +504,7 @@ jobs:
           echo "$SDK/bin" >> "$GITHUB_PATH"
           echo "/usr/local/cuda/bin" >> "$GITHUB_PATH"
 
-      - name: GPU toolchains (Windows — Vulkan SDK + SPIRV-Headers + CUDA)
+      - name: GPU toolchains (Windows — Vulkan SDK + SPIRV-Headers)
         if: matrix.os == 'windows-2022' && matrix.gpu != ''
         shell: pwsh
         run: |
@@ -532,39 +532,59 @@ jobs:
           git clone --depth 1 --branch vulkan-sdk-1.4.363.0 https://github.com/KhronosGroup/SPIRV-Headers "$env:TEMP/spirv"
           cmake -S "$env:TEMP/spirv" -B "$env:TEMP/spirv-b" -DSPIRV_HEADERS_INSTALL=ON -DCMAKE_INSTALL_PREFIX="$sdkRoot"
           cmake --build "$env:TEMP/spirv-b" --target install
-          # --- CUDA toolkit 12.8.0 (nvcc + lib/x64 import libs) ---
-          $cuda = 'cuda_12.8.0_571.96_windows.exe'
-          Invoke-WebRequest -UseBasicParsing -Uri 'https://developer.download.nvidia.com/compute/cuda/12.8.0/local_installers/cuda_12.8.0_571.96_windows.exe' -OutFile $cuda
-          $ch = (Get-FileHash -Algorithm SHA256 $cuda).Hash.ToLower()
-          if ($ch -ne '540522788653606ace80869b65ac3acf8a13bea40545bd2f2af69393b5025a80') { throw "CUDA SHA256 mismatch: $ch" }
-          # `& ".\$cuda"`: same CWD/PATH resolution as above.
-          # `--toolkit`: install ONLY the CUDA toolkit, SKIPPING the NVIDIA
-          # driver. The runner is GPU-LESS (headless): the silent install
-          # would otherwise also try to install the *driver*, which fails
-          # (no GPU) and ABORTS the whole install — leaving NO toolkit
-          # components (no `nvcc`, no cublas/cudart DLLs anywhere under the
-          # tree). `--toolkit` is the documented headless/CI switch (cf. the
-          # Linux `deb`/`--toolkit`); without it the staging step finds zero
-          # `*.dll` in the tree.
-          & ".\$cuda" -s -norestart --toolkit
-          # Verify the install actually placed the toolkit — fail loud HERE
-          # (attributable to the install) rather than let the later staging
-          # step fail with a confusing "no DLLs in the tree".
-          if (-not (Test-Path 'C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8\bin\nvcc.exe')) {
-            Write-Output "nvcc absent — CUDA v12.8 tree contents:"
-            Get-ChildItem -Path 'C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8' -Recurse -ErrorAction SilentlyContinue | ForEach-Object { Write-Output $_.FullName } | Select-Object -First 200
-            throw "CUDA 12.8.0 toolkit non installé (nvcc introuvable) — le silent install a échoué (driver/`--toolkit` ? permissions ?)"
-          }
-          # Persist for the Bundle step (build.rs reads VULKAN_SDK / CUDA_PATH /
-          # TLDL_CUDA_ARCHS; glslc + nvcc must be on the Bundle step's PATH).
-          # Plain CUDA archs (no `-real`/`-virtual` suffix): SASS+PTX each,
-          # CMake-3.22-compatible (the suffixes need CMake 3.23+), no `native`
-          # probing on this GPU-less runner.
+          # Persist for the Bundle step (build.rs reads VULKAN_SDK; glslc must
+          # be on the Bundle step's PATH). The CUDA toolkit is installed by the
+          # `cuda-toolkit` action (next step), which sets CUDA_PATH (GITHUB_ENV)
+          # + CUDA_PATH/bin (GITHUB_PATH) itself.
           Add-Content -Path $env:GITHUB_ENV -Value "VULKAN_SDK=$sdkRoot"
-          Add-Content -Path $env:GITHUB_ENV -Value "CUDA_PATH=C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8"
-          Add-Content -Path $env:GITHUB_ENV -Value "TLDL_CUDA_ARCHS=75;80;86;89;90"
           Add-Content -Path $env:GITHUB_PATH -Value "$sdkRoot\bin"
-          Add-Content -Path $env:GITHUB_PATH -Value "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8\bin"
+
+      # CUDA toolkit 12.8.0 (nvcc + the cublas/cudart/thrust sub-packages).
+      # The `cuda-toolkit` action downloads the FULL `cuda_12.8.0_571.96_
+      # windows.exe` and runs it SILENT with ONLY the `sub-packages` listed
+      # (the action appends `_12.8` to each). Listing ONLY toolkit sub-packages
+      # (NO `Display.Driver`) skips the NVIDIA driver — headless-safe: the
+      # runner is GPU-LESS, and the default (no-subpackage) install would try
+      # the *driver*, which fails (no GPU) and ABORTS the whole install,
+      # leaving an EMPTY tree (zero DLLs). The action sets CUDA_PATH (GITHUB_ENV)
+      # + CUDA_PATH/bin (GITHUB_PATH). `sub-packages` names are UNSUFFIXED —
+      # the action appends `_<major>.<minor>` (cf. its `installer.ts`).
+      - name: CUDA toolkit 12.8.0 (Windows) — cuda-toolkit action
+        if: matrix.os == 'windows-2022' && matrix.gpu != ''
+        uses: Jimver/cuda-toolkit@b8bf9c6c28f8a92fbb04dcfcaee872e60c57462d
+        with:
+          cuda: '12.8.0'
+          method: 'local'
+          # `thrust` is header-ONLY: there is NO `thrust_dev_12.8` in the 12.8
+          # subpackage table (the `_dev` pairs exist for nvrtc/cufft/curand/
+          # cusolver/cusparse/npp/nvjpeg — not thrust); CUB ships under
+          # `thrust/cub` in the same package. Listing an unknown subpackage
+          # would make the installer fail.
+          sub-packages: '["nvcc", "cudart", "cublas", "cublas_dev", "thrust"]'
+
+      # Verify the toolkit landed + persist TLDL_CUDA_ARCHS for the Bundle step.
+      - name: Verify CUDA toolkit + persist env (Windows)
+        if: matrix.os == 'windows-2022' && matrix.gpu != ''
+        shell: pwsh
+        run: |
+          # The `cuda-toolkit` action installed ONLY the sub-packages above
+          # (NO NVIDIA driver — headless-safe) to the Windows default
+          # C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8 (the same
+          # path the staging step + build.rs `CUDA_PATH` use). Verify nvcc
+          # landed — fail loud HERE (attributable to the install) rather than
+          # let the later staging step fail with a confusing "no DLLs in the
+          # tree".
+          $cudaPath = 'C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8'
+          if (-not (Test-Path "$cudaPath\bin\nvcc.exe")) {
+            Write-Output "nvcc absent — CUDA v12.8 tree contents:"
+            Get-ChildItem -Path $cudaPath -Recurse -ErrorAction SilentlyContinue | ForEach-Object { Write-Output $_.FullName } | Select-Object -First 200
+            throw "CUDA 12.8.0 toolkit non installé (nvcc introuvable) — sub-packages incomplet ?"
+          }
+          # Persist TLDL_CUDA_ARCHS for the Bundle step (build.rs reads it when
+          # TLDL_GPU=cuda). Plain CUDA archs (no `-real`/`-virtual` suffix):
+          # SASS+PTX each, CMake-3.22-compatible (the suffixes need CMake 3.23+),
+          # no `native` probing on this GPU-less runner.
+          Add-Content -Path $env:GITHUB_ENV -Value "TLDL_CUDA_ARCHS=75;80;86;89;90"
 
 
       # Stage the GPU runtime libs (F10). The binary HARD-imports

@@ -232,14 +232,20 @@ falls back to CPU, so one binary serves GPU and GPU-less machines.
   the self-contained **`deb (local)`** repo (SHA256-verified) —
   `dpkg -i` + a pinned `apt-get install cuda-toolkit-12-8` into
   `/usr/local/cuda-12.8` (a `/usr/local/cuda` symlink is ensured);
-  Windows: the `.exe` (SHA256-verified), silent `--toolkit` (install ONLY
-  the toolkit, SKIPPING the NVIDIA driver — the runner is GPU-less,
-  and the default install would try the *driver*, which fails on a
-  headless runner and ABORTS the whole install, leaving zero DLLs in
-  the tree), into `C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8`
-  (a post-install `nvcc` check fails loud if the tree is empty); the
-  runtime DLLs' exact folder is install-dependent — the staging step
-  locates them by recursive search, not a fixed path). `CUDA_PATH` + `VULKAN_SDK`
+  Windows: the `Jimver/cuda-toolkit` action (pinned by commit SHA),
+  `method: local` — it downloads the FULL `.exe` (the same official
+  URL) and runs it SILENT with ONLY the toolkit `sub-packages`
+  (`nvcc`, `cudart`, `cublas`, `cublas_dev`, `thrust` — the action
+  appends `_12.8` to each; no `thrust_dev`: the 12.8 table has
+  `thrust_12.8` only — CUB ships under `thrust/cub`), SKIPPING the
+  NVIDIA driver (no `Display.Driver`) — headless-safe: the runner is
+  GPU-less and the default (no-subpackage) install would try the
+  *driver*, which fails and ABORTS the whole install, leaving zero
+  DLLs in the tree), into `C:\Program Files\NVIDIA GPU Computing
+  Toolkit\CUDA\v12.8`; the action exports `CUDA_PATH` + `CUDA_PATH/bin`
+  itself; a post-install `nvcc` check fails loud if the tree is
+  empty. The runtime DLLs' exact folder is install-dependent — the
+  staging step locates them by recursive search, not a fixed path). `CUDA_PATH` + `VULKAN_SDK`
   are persisted for the Bundle
   step; `glslc`/`nvcc` are put on that step's `PATH`.
 - **`TLDL_CUDA_ARCHS=75;80;86;89;90`** — a lean modern-NVIDIA set:
