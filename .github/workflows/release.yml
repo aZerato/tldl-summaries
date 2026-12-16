@@ -538,7 +538,23 @@ jobs:
           $ch = (Get-FileHash -Algorithm SHA256 $cuda).Hash.ToLower()
           if ($ch -ne '540522788653606ace80869b65ac3acf8a13bea40545bd2f2af69393b5025a80') { throw "CUDA SHA256 mismatch: $ch" }
           # `& ".\$cuda"`: same CWD/PATH resolution as above.
-          & ".\$cuda" -s -norestart
+          # `--toolkit`: install ONLY the CUDA toolkit, SKIPPING the NVIDIA
+          # driver. The runner is GPU-LESS (headless): the silent install
+          # would otherwise also try to install the *driver*, which fails
+          # (no GPU) and ABORTS the whole install — leaving NO toolkit
+          # components (no `nvcc`, no cublas/cudart DLLs anywhere under the
+          # tree). `--toolkit` is the documented headless/CI switch (cf. the
+          # Linux `deb`/`--toolkit`); without it the staging step finds zero
+          # `*.dll` in the tree.
+          & ".\$cuda" -s -norestart --toolkit
+          # Verify the install actually placed the toolkit — fail loud HERE
+          # (attributable to the install) rather than let the later staging
+          # step fail with a confusing "no DLLs in the tree".
+          if (-not (Test-Path 'C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8\bin\nvcc.exe')) {
+            Write-Output "nvcc absent — CUDA v12.8 tree contents:"
+            Get-ChildItem -Path 'C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8' -Recurse -ErrorAction SilentlyContinue | ForEach-Object { Write-Output $_.FullName } | Select-Object -First 200
+            throw "CUDA 12.8.0 toolkit non installé (nvcc introuvable) — le silent install a échoué (driver/`--toolkit` ? permissions ?)"
+          }
           # Persist for the Bundle step (build.rs reads VULKAN_SDK / CUDA_PATH /
           # TLDL_CUDA_ARCHS; glslc + nvcc must be on the Bundle step's PATH).
           # Plain CUDA archs (no `-real`/`-virtual` suffix): SASS+PTX each,
