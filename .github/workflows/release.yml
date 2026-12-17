@@ -645,18 +645,38 @@ jobs:
             }
             Copy-Item $hit.FullName -Destination $stage
           }
-          # The Windows SDK lays the LOADER `vulkan-1.dll` in `bin\` (NOT
-          # `lib\` — `lib\` holds `vulkan.lib`, the *import* lib, a DIFFERENT
-          # file). The exact folder is install-dependent, so RECURSIVE-SEARCH
-          # under the SDK root (same strategy as the CUDA DLLs above); on a
-          # miss, DUMP every `*.dll` of the tree so the real layout is visible
-          # in the log (and the fix is a one-liner).
-          $vk = Get-ChildItem -Path $env:VULKAN_SDK -Filter 'vulkan-1.dll' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          # The Vulkan *loader* (`vulkan-1.dll`) is NOT part of the SDK install
+          # (the 289 MB `vulkansdk-...exe` lays the dev tools + `VkLayer_*` in
+          # `Bin\` and the `vulkan.lib` *import* lib in `Lib\`, but NOT the
+          # loader). The loader ships in the SEPARATE Vulkan *runtime* — which
+          # the SDK install also runs, dropping `vulkan-1.dll` into
+          # `C:\Windows\System32` (the OS system dir, the same location the GPU
+          # driver's own runtime uses). So: look in `System32` FIRST (the
+          # loader the install dropped), else the SDK root (recursive — in case
+          # a layout change nests it there), else a `VulkanRT\` tree; on a miss,
+          # DUMP both `System32\vulkan-*.dll` and the SDK root `*.dll` so the
+          # real state is visible in the log (and the fix is a one-liner).
+          $vk = Get-Item 'C:\Windows\System32\vulkan-1.dll' -ErrorAction SilentlyContinue
           if (-not $vk) {
-            Write-Output "=== vulkan-1.dll introuvable sous $env:VULKAN_SDK — tous les *.dll du tree : ==="
-            Get-ChildItem -Path $env:VULKAN_SDK -Filter '*.dll' -Recurse -ErrorAction SilentlyContinue | ForEach-Object { Write-Output $_.FullName }
-            throw "DLL manquante (Vulkan SDK) : vulkan-1.dll introuvable sous $env:VULKAN_SDK"
+            $vk = Get-ChildItem -Path $env:VULKAN_SDK -Filter 'vulkan-1.dll' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
           }
+          if (-not $vk) {
+            foreach ($rt in @('C:\Program Files\VulkanRT', 'C:\Program Files (x86)\VulkanRT')) {
+              if (Test-Path $rt) {
+                $vk = Get-ChildItem -Path $rt -Filter 'vulkan-1.dll' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+                if ($vk) { break }
+              }
+            }
+          }
+          if (-not $vk) {
+            Write-Output "=== vulkan-1.dll introuvable (System32 + SDK tree) : ==="
+            Write-Output "--- C:\Windows\System32\vulkan-*.dll:"
+            Get-ChildItem 'C:\Windows\System32' -Filter 'vulkan-*.dll' -ErrorAction SilentlyContinue | ForEach-Object { Write-Output $_.FullName }
+            Write-Output "--- tous les *.dll sous $env:VULKAN_SDK:"
+            Get-ChildItem -Path $env:VULKAN_SDK -Filter '*.dll' -Recurse -ErrorAction SilentlyContinue | ForEach-Object { Write-Output $_.FullName }
+            throw "DLL manquante (Vulkan SDK) : vulkan-1.dll introuvable (System32 + SDK tree)"
+          }
+          Write-Output "vulkan-1.dll source : $($vk.FullName)"
           Copy-Item $vk.FullName -Destination $stage
           Get-ChildItem $stage | Select-Object Name, Length
           # Overwrite the NSIS hooks with the staged dir baked in (the
@@ -754,16 +774,30 @@ jobs:
       - name: Verify AppImage bundles the GPU runtime libs (Linux)
         if: matrix.os == 'ubuntu-22.04' && matrix.gpu != ''
         shell: bash
-        env:
-          APPIMAGE_EXTRACT_AND_RUN: "1"
         run: |
           set -euo pipefail
           img=$(ls src-tauri/target/release/bundle/appimage/*.AppImage)
-          "$img" --appimage-extract >/dev/null
-          extracted="${img}.extracted"
+          # `--appimage-extract` unpacks the payload WITHOUT FUSE (headless-
+          # safe) and LEAVES the dir. No `APPIMAGE_EXTRACT_AND_RUN` here: that
+          # mode extracts, RUNS the app, and removes the dir on exit — leaving
+          # nothing to inspect (the prior failure: the `.extracted` dir was
+          # gone by the time we looked). Pin the location via
+          # `APPIMAGE_EXTRACT_DIR` so it is deterministic (the runtime default
+          # `<$0>.extracted` depends on how the invocation path resolves).
+          exdir=$(mktemp -d)
+          APPIMAGE_EXTRACT_DIR="$exdir" "$img" --appimage-extract
+          # Accept the pinned dir, else the runtime default <img>.extracted.
+          [ -n "$(ls -A "$exdir" 2>/dev/null)" ] || exdir="${img}.extracted"
+          if [ ! -d "$exdir" ]; then
+            echo "extraction produced no dir — the self-extract failed:"
+            ls -la "$(dirname "$img")"
+            exit 1
+          fi
           for n in libcublas.so.12 libcublasLt.so.12 libcudart.so.12 libvulkan.so.1; do
-            if ! find "$extracted" -name "$n" | grep -q .; then
+            if ! find "$exdir" -name "$n" | grep -q .; then
               echo "$n absent from the AppImage"
+              echo "=== *.so* present in the image: ==="
+              find "$exdir" -name '*.so*' | head -80
               exit 1
             fi
           done
