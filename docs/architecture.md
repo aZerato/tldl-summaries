@@ -311,9 +311,15 @@ C/C++ toolchain (the engines are vendored and compiled locally).
 | **C++ compiler** | MSVC (Build Tools "C++", v143) on Windows · `clang++`/`gcc` on macOS · `g++` on Linux |
 | **Rust** | stable; target `x86_64-pc-windows-msvc` on Windows |
 
-- `build.rs`: runs CMake (static libraries under
-  `target/<OUT_DIR>/whisper-build` **and** `llama-build`), compiles the two
-  C shims (`src-tauri/c/`), emits the link directives. Without
+- `build.rs`: runs CMake (static libraries). **MSVC** builds them under a
+  SHORT `target/<profile>/cbuild/{whisper,llama}` — **not** `OUT_DIR`,
+  whose `build/<pkg>/<16-hex>/out` prefix pushed the MSVC object paths
+  past the 250-char `CMAKE_OBJECT_PATH_MAX` and broke the
+  `vulkan-shaders-gen` ExternalProject "working compiler" test
+  (`C1083: Cannot open compiler generated file`); the other toolchains
+  (GNU/GCC/Apple) have no such limit and keep the original `OUT_DIR` dirs.
+  Compiles the two C shims (`src-tauri/c/`), emits the link directives.
+  Without
   CMake/compiler, `cargo check` passes but the final binary will miss
   symbols (explicit link failure).
 - **Per-binary linking** (§5.2): each binary links its ggml via its

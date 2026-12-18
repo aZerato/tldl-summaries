@@ -109,6 +109,29 @@ fn gpu_set_from_env() -> Result<GpuSet, String> {
     Ok(s)
 }
 
+/// Resolve the Cargo **target root** from `OUT_DIR`.
+///
+/// `OUT_DIR` is `<target>/<profile>/build/<pkg>/<16-hex>/out`. The C++
+/// engines are built under `<target>/<profile>/cbuild` (a SHORT path) rather
+/// than under `OUT_DIR`, because `OUT_DIR`'s `<16-hex>` build-script
+/// fingerprint + the deep ggml tree push the MSVC object-file paths past
+/// the 250-char `CMAKE_OBJECT_PATH_MAX` — the `vulkan-shaders-gen`
+/// ExternalProject "working compiler" test then dies with
+/// `C1083: Cannot open compiler generated file`. Walking up to the `build/`
+/// segment (not a fixed depth) is robust to the package name and to the
+/// varying fingerprint.
+fn target_root_from_out(out: &Path) -> Option<&Path> {
+    let mut cur = out;
+    for _ in 0..16 {
+        if cur.file_name().and_then(|n| n.to_str()) == Some("build") {
+            // `cur` = `<target>/<profile>/build` → the target root is 2 up.
+            return cur.parent()?.parent();
+        }
+        cur = cur.parent()?;
+    }
+    None
+}
+
 fn main() {
     // Tauri context (icons, capabilities, ...) — leave in place. `tldl-llm`
     // is a `[[bin]]` target (src/tldl_llm_bin.rs), auto-bundled: the app
@@ -145,7 +168,13 @@ fn main() {
     let repo_root = manifest.parent().unwrap();
     let src = repo_root.join("vendor/whisper.cpp");
     let out = Path::new(&out_dir);
-    let build_dir = out.join("whisper-build");
+    // C++ engine build dirs. MSVC is special-cased just before `build_whisper`
+    // (see the `Toolchain::Msvc` note there): it builds under a SHORT
+    // `<target>/<profile>/cbuild` path, because the deep `OUT_DIR` broke MSVC's
+    // 250-char object limit in the `vulkan-shaders-gen` ExternalProject.
+    // Non-MSVC keeps the original `OUT_DIR`-based dirs (Linux/macOS unchanged).
+    let mut build_dir = out.join("whisper-build");
+    let mut llama_build_dir = out.join("llama-build");
 
     // Rebuild of the build script if the C sources / the CMake config move.
     println!("cargo:rerun-if-changed={}", manifest.join("c/tldl_whisper_shim.c").display());
@@ -172,6 +201,27 @@ fn main() {
         return;
     }
     let toolchain = toolchain.unwrap();
+
+    // MSVC only: build the C++ engines under a SHORT path
+    // (`<target>/<profile>/cbuild/{whisper,llama}`), not under the deep `OUT_DIR`
+    // (`<target>/<profile>/build/<pkg>/<16-hex>/out`). That deep prefix pushed
+    // the MSVC object-file paths past the 250-char `CMAKE_OBJECT_PATH_MAX` —
+    // the `vulkan-shaders-gen` ExternalProject "working compiler" test died
+    // with `C1083: Cannot open compiler generated file`. Still under
+    // `target/`, so the CI `target/` cache restores it. The other toolchains
+    // (GNU/GCC/Apple) have no such limit: keep the original `OUT_DIR` dirs
+    // (the already-working Linux/macOS builds stay byte-identical).
+    if toolchain == Toolchain::Msvc {
+        let target_root = target_root_from_out(out)
+            .expect("OUT_DIR inattendu (pas de segment `build/` — structure Cargo inconnue)");
+        // Profile-specific (debug/release) — mirrors `OUT_DIR`'s own
+        // `<profile>` segment, so a local `cargo build` (debug) and
+        // `cargo build --release` never share C++ archives.
+        let profile = env::var("PROFILE").unwrap_or_else(|_| String::from("release"));
+        let cbuild = target_root.join(profile).join("cbuild");
+        build_dir = cbuild.join("whisper");
+        llama_build_dir = cbuild.join("llama");
+    }
 
     build_whisper(&src, &build_dir, &toolchain, &gpu).expect("build CMake de whisper.cpp en échec");
 
@@ -224,7 +274,6 @@ fn main() {
     //    LLAMA_STANDALONE=OFF) + C shim. The ggml archives of llama.cpp are
     //    renamed `tldl_ggml*`: same names as whisper.cpp's, different
     //    APIs — we link them under distinct names.
-    let llama_build_dir = out.join("llama-build");
     let llama_ggml_libs =
         build_llama(&llama_src, &llama_build_dir, &toolchain, &gpu)
             .expect("build CMake de llama.cpp en échec");

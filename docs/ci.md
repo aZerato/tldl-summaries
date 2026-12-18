@@ -204,10 +204,14 @@ the Vulkan shader-gen). A cold full build is ~3–4 h, which is
 unacceptable for a "push each round" gate. So the job caches
 `src-tauri/target` with `actions/cache` **immediately before** the
 `Bundle (tauri build)` step. `target/` holds *both* the Rust dep
-artifacts *and* build.rs' CMake build dir + the engine archives under
-`out/`, so a repeat push (no code change) restores a warm tree and is a
-fast **incremental** build (CMake/Ninja is a no-op on unchanged
-inputs) instead of a full one.
+artifacts *and* build.rs' CMake build trees + engine archives (under
+`out/` for GNU/GCC/Apple; under `<profile>/cbuild/` for MSVC — see
+architecture.md). On a repeat push with **no Rust change**, the ~500
+dep crates are a no-op (the dominant cost). The C++ is a no-op only
+when the `vendor/` sources are byte-identical *and* untouched: `vendor/`
+is re-cloned each run, so a **fresh** re-clone (new file mtimes) makes
+Ninja rebuild the engines — to make the C++ fully incremental, cache
+`vendor/` too (keyed by the SHAs) so it restores byte-identical.
 
 - **Key** — `target-v1-<triple>-<gpu>-<TLDL_CUDA_ARCHS>-<hash
   (`Cargo.lock` + `build.rs`)>-<WHISPER_SHA>-<LLAMA_SHA>`: a fresh key
