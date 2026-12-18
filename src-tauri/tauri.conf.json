@@ -12,7 +12,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "TL;DW",
+        "title": "TL;DL",
         "width": 1100,
         "height": 760,
         "minWidth": 900,
@@ -32,7 +32,8 @@
   "bundle": {
     "active": true,
     "resources": [
-      "../assets/ffmpeg/"
+      "../assets/ffmpeg/",
+      "../assets/onnxruntime/"
     ],
     "icon": [
       "icons/icon.png",
@@ -44,6 +45,19 @@
     ],
     "targets": ["nsis", "msi", "dmg", "appimage"],
     "category": "Utility",
-    "shortDescription": "Synthèse locale : transcription + résumé, 100 % hors ligne"
+    "shortDescription": "Synthèse locale : transcription + résumé, 100 % hors ligne",
+    "windows": {
+      "nsis": {
+        "installerHooks": "bundle/nsh/gpu-runtime.nsh"
+      },
+      "wix": {
+        "fragmentPaths": [
+          "bundle/wix/gpu-runtime.wxs"
+        ],
+        "componentRefs": [
+          "TldlGpuRuntimeLibs"
+        ]
+      }
+    }
   }
 }

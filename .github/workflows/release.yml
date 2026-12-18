@@ -1,0 +1,880 @@
+# Release pipeline (push to master -> draft GitHub Release).
+#
+# See docs/ci.md for the full rationale. Highlights:
+#   - `vendor/` (whisper.cpp + llama.cpp) and the bundled FFmpeg are NOT committed;
+#     they are fetched here (pinned SHAs / prebuilt per-OS / Homebrew on macOS)
+#     so the public repo stays lean.
+#   - `tldl-llm` (the LLM engine, a `[[bin]]` the app spawns at runtime) is
+#     auto-bundled: the app build's `cargo build --bins` compiles it in
+#     `target/`, and the bundler ships it next to the main exe. The two dev
+#     tools (`tldl-manifest`, `tldl-e2e`) are `required-features=["dev-tools"]`,
+#     so a release build skips them (the installer ships only `tldl` + `tldl-llm`).
+#   - Draft mode: the release is created as a *draft* — review it, then publish manually.
+name: Release
+
+on:
+  push:
+    branches: [master]
+
+permissions:
+  contents: write
+
+# One release pipeline at a time: a new push to `master` QUEUES behind an
+# in-progress run (no `cancel-in-progress` — a 15-minute build must not be
+# cancelled) instead of running in parallel, so two runs never create/edit
+# the same `v<version>` draft concurrently.
+concurrency:
+  group: release
+
+env:
+  # Pinned C-engine sources. MUST match the local `vendor/` clones — bump here (and
+  # locally) together when upgrading whisper.cpp / llama.cpp. See docs/ci.md.
+  WHISPER_SHA: 5922450fbce1ed9d1648babd0d5ac4520055b436
+  LLAMA_SHA: 434ddbbc0e30522e897670681e503b797c12b7c1
+  # CUDA archs, read by build.rs when TLDL_GPU=cuda (Windows + Linux). Kept
+  # as a workflow env (NOT a step GITHUB_ENV) so the `target/` cache key can
+  # reference it via the `env:` context — a GITHUB_ENV var is invisible to
+  # `${{ env.* }}`. `75;86;89`: SASS native on the common consumer + datacenter
+  # cards (Turing 75, Ampere 86, Ada 89); the rest (Hopper 90, Blackwell) via
+  # PTX forward-compat (JIT first run, then cached) — zero functional loss,
+  # nvcc pass cut ~40% vs the former `75;80;86;89;90`.
+  TLDL_CUDA_ARCHS: "75;86;89"
+  # macOS deployment target. The C++ engines need `std::filesystem` (10.15+),
+  # but Tauri's CLI forces `10.13` (it overrides this env for its own
+  # `tauri build`, leaking into the build script), so build.rs pins the CMake
+  # target to `11.0` *independently* — this env only drives *bare-cargo* rustc
+  # (inert in CI now that the `tldl-llm` pre-stage is gone; it still drives a
+  # local `cargo build`). The arm64 build runs on 11.0+ only.
+  MACOSX_DEPLOYMENT_TARGET: "11.0"
+
+jobs:
+  build:
+    name: ${{ matrix.id }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: windows
+            # `windows-latest` aliases to a bleeding-edge image (VS 2026 / 18.0 /
+            # MSVC 14.52) whose `link.exe` crashes (U1077, return 0x2) on CMake's
+            # trivial "working compiler" test — too new/unstable for our build.
+            # Pin `windows-2022` (VS 2022 / stable MSVC 14.4x).
+            os: windows-2022
+            target: ''
+            triple: x86_64-pc-windows-msvc
+            ffmpeg_arch: win64
+            # GPU backends compiled into this binary (F10). The CPU base is
+            # ALWAYS compiled; `TLDL_GPU` adds the GPU backends on top. Vulkan
+            # is cross-vendor (NVIDIA + AMD + Intel); CUDA is the NVIDIA perf
+            # path. `gpu.rs` picks the device at runtime and falls back to CPU,
+            # so this one binary serves GPU and GPU-less machines alike.
+            # The toolchain steps are gated on `matrix.gpu != ''`; an *empty*
+            # `gpu` still yields a viable CPU-only binary — the one-line
+            # revert lever (see docs/ci.md "GPU backends (F10)").
+            gpu: cuda,vulkan
+            # WiX/MSI lands in `bundle/msi/` (Tauri's `WIX_OUTPUT_FOLDER_NAME`),
+            # NOT `bundle/wix/` — `wix/` is only light.exe's working dir; the
+            # final `.msi` is renamed into `msi/`.
+            files: |
+              src-tauri/target/release/bundle/nsis/*
+              src-tauri/target/release/bundle/msi/*
+          - id: linux
+            os: ubuntu-22.04
+            target: ''
+            triple: x86_64-unknown-linux-gnu
+            ffmpeg_arch: linux64
+            # See the windows entry: CPU always + GPU backends on top. Vulkan
+            # covers NVIDIA + AMD + Intel; CUDA the NVIDIA perf path.
+            gpu: cuda,vulkan
+            files: |
+              src-tauri/target/release/bundle/appimage/*
+          # macOS is built for the *host* arch (Apple Silicon) only: build.rs
+          # compiles the C++ engines for the host (no C++ cross-compile), so the
+          # Rust target must match the host. No Intel (x86_64) macOS build.
+          - id: macos-arm
+            os: macos-latest
+            target: '--target aarch64-apple-darwin'
+            triple: aarch64-apple-darwin
+            # macOS: Metal (Apple GPU). Vulkan has no Apple-Silicon driver and
+            # CUDA is NVIDIA-only, so Metal is the GPU path here; CPU always too.
+            gpu: metal
+            files: |
+              src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      # Pinned by SHA (supply-chain): `v4`.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - name: Read app version
+        shell: bash
+        run: |
+          ver=$(python3 -c "import json;print(json.load(open('src-tauri/tauri.conf.json'))['version'])")
+          echo "APP_VERSION=$ver" >> "$GITHUB_ENV"
+
+      - name: Setup Node
+        # Pinned by SHA (supply-chain): `v4`.
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: lts/*
+
+      - name: Install Rust (stable + macOS targets)
+        # Pinned by SHA (supply-chain): the `stable` branch HEAD.
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          # Apple-Silicon target for the macOS runners (host arch). Empty on win/linux.
+          targets: ${{ matrix.os == 'macos-latest' && 'aarch64-apple-darwin' || '' }}
+
+      # build.rs compiles C++ (whisper.cpp / llama.cpp) with CMake (the
+      # generator is pinned by build.rs: Ninja on Windows — NOT NMake, which
+      # crashed `U1077 … 0x2` in the `vulkan-shaders-gen` subbuild — and Unix
+      # Makefiles elsewhere). On Windows that needs the MSVC toolchain
+      # (cl.exe + INCLUDE/LIB), which a plain runner shell does not have:
+      # enter the VS dev shell here and persist it to later steps.
+      - name: MSVC toolchain (Windows)
+        if: matrix.os == 'windows-2022'
+        shell: pwsh
+        run: |
+          $vsWhere = 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe'
+          $vsPath = & $vsWhere -latest -property installationPath
+          Import-Module (Join-Path $vsPath 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll') -Force
+          # Force the X64 developer shell. A bare `Enter-VsDevShell` (no -Arch)
+          # entered the X86 environment by default on this image -> `cl`/`LIB`/
+          # `INCLUDE` were all x86 (`LIB=...\MSVC\14.44\lib\x86`), so CMake
+          # built the C++ engines as x86 .lib -> LNK4272 against the x64 Rust
+          # target. `-Arch amd64` loads the x64 Native Tools environment: x64
+          # `cl`, x64 `LIB` (`...\lib\x64`), x64 PATH. Everything downstream
+          # (the x64-cl check below, the final x64 link) then agrees.
+          Enter-VsDevShell -VsInstallPath $vsPath -Arch amd64
+          Add-Content -Path $env:GITHUB_ENV -Value "INCLUDE=$($env:INCLUDE)"
+          Add-Content -Path $env:GITHUB_ENV -Value "LIB=$($env:LIB)"
+          # Locate the Windows Kits/SDK x64 bin (holds `rc.exe` + `mt.exe`).
+          # CMake resolves `cl`/`rc`/`mt` BY NAME (Ninja via PATH), so all
+          # must be on the build step's PATH. We persist ONLY the x64 MSVC bin
+          # + this x64 SDK bin + the Ninja dir -- NOT the whole dev-shell PATH,
+          # which ALSO contains the X86 MSVC bin: persisting it made CMake
+          # resolve a bare `cl` to the x86 toolset -> the C++ engines
+          # built as x86 .lib -> LNK4272 ("library machine type 'x86'
+          # conflicts with target machine type 'x64'") against the x64 Rust
+          # target. (And persisting only the MSVC bin left the SDK rc/mt
+          # missing -> the "working compiler" ABI test failed.)
+          $sdkBin = $null
+          $fallback = $null
+          foreach ($d in ($env:PATH -split ';')) {
+            if (-not $d) { continue }
+            if (-not ((Test-Path (Join-Path $d 'rc.exe')) -and (Test-Path (Join-Path $d 'mt.exe')))) { continue }
+            if (-not $fallback) { $fallback = $d }
+            if ($d -match '[\\/]x64$') { $sdkBin = $d; break }
+          }
+          if (-not $sdkBin) { $sdkBin = $fallback }
+          if (-not $sdkBin) {
+            Write-Error "rc.exe / mt.exe (Windows Kits x64) introuvables sur le dev-shell PATH."
+            exit 1
+          }
+          # Resolve the x64 `cl.exe` BULLETPROOF. A bare `cl` on the dev-shell
+          # PATH can resolve to the X86 toolset (the dev shell puts BOTH the
+          # x64 AND the x86 MSVC bins on PATH); that made CMake build the
+          # C++ engines as x86 .lib -> LNK4272 against the x64 Rust target. So:
+          # pick the x64 cl EXPLICITLY (verify PE machine == 0x8664), never a
+          # bare `cl`. `vswhere -find` first (canonical x64), else scan every
+          # `cl.exe` on PATH for the x64 one; hard-fail if none is x64.
+          function Get-PeMachine { param([string]$p) $b=[IO.File]::ReadAllBytes($p); $pe=[BitConverter]::ToInt32($b,0x3C); [BitConverter]::ToUInt16($b,$pe+4) }
+          $cl64 = $null
+          $found = & $vsWhere -latest -find 'Common7\Tools\VC\Tools\MSVC\*\bin\HostX64\x64\cl.exe' | Select-Object -First 1
+          if ($found -and (Test-Path $found) -and ((Get-PeMachine $found) -eq 0x8664)) { $cl64 = $found }
+          if (-not $cl64) {
+            foreach ($c in (Get-Command cl.exe -All -ErrorAction SilentlyContinue | Where-Object { $_.CommandType -eq 'Application' })) {
+              if ((Get-PeMachine $c.Source) -eq 0x8664) { $cl64 = $c.Source; break }
+            }
+          }
+          if (-not $cl64) {
+            Write-Error "cl.exe x64 (PE machine 0x8664) not found. The C++ MSVC build would emit x86 (LNK4272)."
+            exit 1
+          }
+          $msvcBin = Split-Path $cl64 -Parent
+          Write-Host "MSVC x64 cl: $cl64"
+          if (-not $msvcBin -or -not (Test-Path (Join-Path $msvcBin 'cl.exe'))) {
+            Write-Error "cl.exe introuvable (VS $($vsPath)) — le build C++ MSVC échouerait. Dir tenté: $($msvcBin)"
+            exit 1
+          }
+          # Ninja: the C++ generator (build.rs pins `-G Ninja`). The NMake
+          # generator crashed `U1077 … 0x2` in the `vulkan-shaders-gen`
+          # ExternalProject subbuild (the MSVC/nmake instability that pinned
+          # `windows-2022`); Ninja is stable + parallel (what the GNU path
+          # already uses). The `windows-2022` image ships it via Chocolatey;
+          # locate it explicitly (do NOT assume our GITHUB_PATH prepends kept
+          # the image's default PATH intact) and put its dir on the Bundle
+          # step's PATH so CMake's `-G Ninja` resolves it.
+          $ninja = (Get-Command ninja -ErrorAction SilentlyContinue).Source
+          if (-not $ninja) { $ninja = 'C:\ProgramData\Chocolatey\bin\ninja.exe' }
+          if (-not (Test-Path $ninja)) {
+            Write-Error "ninja introuvable — requis pour le build C++ MSVC (Ninja, cf. build.rs)."
+            exit 1
+          }
+          # Full path to MSVC cl.exe: build.rs pins it as CMAKE_C/CXX_COMPILER
+          # (a bare `cl` can resolve to a preinstalled non-MSVC compiler ->
+          # GNU `libllama.a` -> LNK1143). The bin dir goes on PATH so both
+          # `find_toolchain` and CMake see cl (+ rc/mt from $sdkBin above);
+          # the Ninja dir too (see above).
+          Add-Content -Path $env:GITHUB_ENV -Value "TLDL_CL=$(Join-Path $msvcBin 'cl.exe')"
+          Add-Content -Path $env:GITHUB_PATH -Value $msvcBin
+          Add-Content -Path $env:GITHUB_PATH -Value $sdkBin
+          Add-Content -Path $env:GITHUB_PATH -Value (Split-Path $ninja -Parent)
+
+      # build.rs pins the CMake generator (Ninja on Windows — NOT NMake,
+      # which crashed `U1077 … 0x2` in the `vulkan-shaders-gen` subbuild —
+      # and Unix Makefiles elsewhere), so no generator is chosen here.
+      # `build-essential` (gcc/cc) + `cmake` are installed explicitly: the
+      # build script compiles the C++ engines and must not rely on the
+      # image's preinstalled toolchain (see docs/ci.md).
+      - name: Install build + webview deps (Linux)
+        if: matrix.os == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          # build-essential (gcc/cc) + cmake: the build script compiles the
+          # C++ engines (must not rely on the image's preinstalled toolchain).
+          # libfuse2: the Tauri AppImage bundle runs `linuxdeploy` (itself an
+          # AppImage), which mounts -> needs FUSE (`failed to run
+          # linuxdeploy` otherwise). The webview deps are Tauri's requirement.
+          sudo apt-get install -y build-essential cmake libfuse2 \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev librsvg2-dev patchelf xdg-utils
+
+      # Not committed to the repo: fetch the exact pinned C-engine sources.
+      - name: Fetch vendor (whisper.cpp + llama.cpp @ pinned SHAs)
+        shell: bash
+        run: |
+          set -e
+          mkdir -p vendor
+          git clone --filter=blob:none --no-checkout https://github.com/ggml-org/whisper.cpp vendor/whisper.cpp
+          git -C vendor/whisper.cpp checkout ${{ env.WHISPER_SHA }}
+          git clone --filter=blob:none --no-checkout https://github.com/ggml-org/llama.cpp vendor/llama.cpp
+          git -C vendor/llama.cpp checkout ${{ env.LLAMA_SHA }}
+
+      # Bundled FFmpeg (C5: video -> WAV *inside* the app). Windows / Linux: fetched
+      # from a prebuilt release (BtbN). Best-effort on purpose: if it fails, the
+      # step warns and the release still builds (the app then falls back to a
+      # system FFmpeg on PATH). See docs/ci.md for the sources.
+      - name: Fetch FFmpeg (win/linux, best-effort)
+        if: matrix.os != 'macos-latest'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -e
+          arch="${{ matrix.ffmpeg_arch }}"
+          # ABSOLUTE: the unzip below does `cd "$tmpd"`, which would re-root a
+          # relative `out` under the temp dir -> `cp: … is not a directory`
+          # (the .zip/Windows case). `.tar.xz`/Linux didn't hit it (`tar -C`
+          # keeps the CWD). `$(pwd)` is the repo root at this point.
+          out="$(pwd)/assets/ffmpeg/${{ matrix.triple }}"
+          mkdir -p "$out"
+          curl -sL https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/latest -o /tmp/ff.json
+          url=$(python3 - /tmp/ff.json "$arch" <<'PY'
+          import json, sys
+          d = json.load(open(sys.argv[1]))
+          # STATIC build: the asset WITHOUT "-shared" (self-contained
+          # executables, no lib/). The shared build's nested lib/*.so* breaks
+          # linuxdeploy's dep resolution ("Could not find dependency:
+          # libX.so.NN"); static has nothing to resolve (only system libs,
+          # which linuxdeploy blacklists / the OS ships).
+          c = [a['browser_download_url'] for a in d['assets'] if f"-{sys.argv[2]}-" in a['name'] and '-shared' not in a['name']]
+          print(next((u for u in c if u.endswith('.zip')), next((u for u in c if u.endswith('.tar.xz')), ''), ))
+          PY
+          )
+          if [ -z "$url" ]; then
+            echo "::warning::No prebuilt FFmpeg asset for arch '$arch' — the app will fall back to a system FFmpeg. See docs/ci.md."
+            exit 0
+          fi
+          curl -sL -o /tmp/ffmpeg.tgz "$url"
+          tmpd=$(mktemp -d)
+          case "$url" in
+            *.zip)
+              cd "$tmpd"
+              # `unzip` is not guaranteed on the runner's bash (its absence is
+              # an exit 127); fall back to CPython's stdlib extractor —
+              # `python3` is proven present (the "Read app version" step).
+              if command -v unzip >/dev/null 2>&1; then
+                unzip -q /tmp/ffmpeg.tgz
+              else
+                python3 -m zipfile -e /tmp/ffmpeg.tgz "$tmpd"
+              fi
+              ;;
+            *.tar.xz) tar -xf /tmp/ffmpeg.tgz -C "$tmpd" ;;
+          esac
+          # STATIC FFmpeg: self-contained executables, NO shared libs (no
+          # lib/, no DLLs — verified on the current release: win64 bin has
+          # only *.exe, linux64 has no lib/ at all). `media.rs` resolves the
+          # binaries at `assets/ffmpeg/<triple>/` (one level deep), so they
+          # are staged FLAT in $out. No patchelf / RUNPATH needed: at runtime
+          # they need only SYSTEM libs (libc/libm/libstdc++), which
+          # linuxdeploy blacklists (assumed on the target) and Windows ships
+          # with the OS -> the AppImage bundles just the two executables and
+          # there is nothing for linuxdeploy to resolve (the shared build's
+          # nested lib/*.so* is exactly what broke it).
+          bindir=$(find "$tmpd" -maxdepth 3 -type d -name bin | head -1)
+          case "$arch" in
+            win64)
+              cp "$bindir/ffmpeg.exe" "$bindir/ffprobe.exe" "$out/"
+              "$out/ffmpeg.exe" -version
+              ;;
+            linux64)
+              cp "$bindir/ffmpeg" "$bindir/ffprobe" "$out/"
+              "$out/ffmpeg" -version
+              ;;
+          esac
+          echo "FFmpeg (static) staged in $out"
+
+      # macOS: BtbN publishes NO macOS builds (verified: none in any release),
+      # so FFmpeg comes from Homebrew instead (`ffmpeg@7` = pinned major). It is
+      # staged self-contained: transitive dylib closure (otool) into `lib/`,
+      # every non-system dylib reference REWRITTEN to
+      # `@executable_path/lib/<soname>` (Homebrew's install names are absolute
+      # `/opt/homebrew/opt/...`, which would only resolve on a Homebrew host;
+      # `lib/` is a sibling of the binaries, so `@executable_path` = their dir —
+      # media.rs sets no DYLD_LIBRARY_PATH, no rpath consulted), and ad-hoc
+      # signed (arm64 code must be signed to run). Best-effort, as the other
+      # OS: on failure the .dmg still ships and the app falls back to a system
+      # FFmpeg.
+      - name: Stage FFmpeg (brew, macOS, best-effort)
+        if: matrix.os == 'macos-latest'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -e
+          brew install ffmpeg@7
+          prefix=$(brew --prefix)
+          out="assets/ffmpeg/aarch64-apple-darwin"
+          # Clean any partial state from a failed run before starting: a
+          # half-staged tree would otherwise be bundled by `tauri build`
+          # and the app would run a broken FFmpeg instead of falling back
+          # to a system one.
+          rm -rf "$out"
+          # Layout like the win/linux fetch: binaries DIRECTLY under the triple
+          # dir (media.rs `find_in` descends one level only) + `lib/` sibling.
+          mkdir -p "$out/lib"
+          staged=0
+          # On failure, delete the partial tree so `tauri build` does not
+          # bundle a broken FFmpeg (the app then falls back to a system one);
+          # on success (`staged=1`), keep it.
+          cleanup() { [ "$staged" -eq 1 ] || rm -rf "$out"; }
+          trap cleanup EXIT
+          cp "$prefix/opt/ffmpeg@7/bin/ffmpeg"  "$out/"
+          cp "$prefix/opt/ffmpeg@7/bin/ffprobe" "$out/"
+          # Transitive dylib closure (otool), restricted to the brew prefix.
+          seen=""
+          queue=( "$out/ffmpeg" "$out/ffprobe" )
+          while [ ${#queue[@]} -gt 0 ]; do
+            bin="${queue[0]}"
+            queue=( "${queue[@]:1}" )
+            while IFS= read -r dep; do
+              [ -z "$dep" ] && continue
+              case "$dep" in
+                /usr/*|/System/*) continue ;;  # system libs/frameworks
+              esac
+              base=$(basename "$dep")
+              case " $seen " in *" $base "*) continue ;; esac
+              # Homebrew's versioned libs (libavcodec.61.dylib, libxcb.1.dylib, …)
+              # are SYMLINKS to the fully-versioned real file, so `-type f` MISSED
+              # them ("introuvable") and a plain `cp` would copy the *symlink*
+              # (dangling off-host) that `rewrite_refs` then skips ("encore
+              # /opt/homebrew"). Match the name (file OR symlink) and `cp -L` the
+              # resolved real bytes so the closure is complete + self-contained.
+              f=$(find "$prefix/Cellar" -name "$base" 2>/dev/null | sort | tail -1)
+              if [ -z "$f" ]; then
+                echo "::warning::FFmpeg : '$base' introuvable sous $prefix — staging incomplète."
+                continue
+              fi
+              cp -L "$f" "$out/lib/$base"
+              seen="$seen $base"
+              queue=( "$queue[@]" "$out/lib/$base" )
+            done < <(otool -L "$bin" | tail -n +2 | awk '{print $1}')
+          done
+          # Rewrite EVERY non-system dep reference — in every staged file
+          # (ffmpeg, ffprobe, and each real dylib in lib/) — to
+          # @executable_path/lib/<soname>. Homebrew's install names are absolute
+          # (/opt/homebrew/opt/...), which would only resolve on a Homebrew host;
+          # @executable_path = the main exe's dir (ffmpeg/ffprobe are in $out,
+          # lib/ its sibling), so the reference is self-contained (no rpath, no
+          # DYLD_LIBRARY_PATH — media.rs). A dep is only rewritten if we staged
+          # it (lib/<soname> exists — the closure above guarantees completeness).
+          rewrite_refs() {
+            local target="$1"
+            while IFS= read -r dep; do
+              [ -z "$dep" ] && continue
+              case "$dep" in
+                /usr/*|/System/*|@rpath/*|@executable_path/*|@loader_path/*) continue ;;
+              esac
+              local base
+              base=$(basename "$dep")
+              [ -e "$out/lib/$base" ] || continue
+              install_name_tool -change "$dep" "@executable_path/lib/$base" "$target"
+            done < <(otool -L "$target" | tail -n +2 | awk '{print $1}')
+          }
+          rewrite_refs "$out/ffmpeg"
+          rewrite_refs "$out/ffprobe"
+          for f in "$out/lib/"*; do
+            [ -e "$f" ] || continue
+            [ -L "$f" ] && continue
+            # Also rewrite the dylib's OWN install name (LC_ID_DYLIB): Homebrew
+            # sets it to an absolute /opt/homebrew path. `-change` (above) only
+            # rewrites references *inside other files*; `otool -L` prints a
+            # file's own install name as its first line, so the
+            # self-containment grep below flagged every staged dylib. Setting
+            # the id to @executable_path/lib/<soname> makes the closure
+            # genuinely self-contained.
+            install_name_tool -id "@executable_path/lib/$(basename "$f")" "$f"
+            rewrite_refs "$f"
+          done
+          # Self-containment: no staged file may still point at /opt/homebrew
+          # (that would only run on a Homebrew host). Any remainder fails the
+          # step (-> the .dmg ships without bundled FFmpeg, the app falls back
+          # to a system one) — guarding against a false-positive smoke test.
+          leftover=0
+          for f in "$out/ffmpeg" "$out/ffprobe" "$out/lib/"*; do
+            [ -e "$f" ] || continue
+            [ -L "$f" ] && continue
+            if otool -L "$f" | grep -q '/opt/homebrew'; then
+              echo "::error::FFmpeg : '$f' reference encore /opt/homebrew — staging non autonome:"
+              otool -L "$f" | grep '/opt/homebrew'
+              leftover=1
+            fi
+          done
+          [ "$leftover" -eq 0 ] || exit 1
+          # arm64 code must be signed to run (ad-hoc).
+          codesign --force --sign - "$out/ffmpeg" "$out/ffprobe"
+          [ -n "$(ls -A "$out/lib")" ] && codesign --force --sign - "$out/lib/"*
+          # Smoke test: the staged pair must actually run here.
+          "$out/ffmpeg" -version
+          "$out/ffprobe" -version
+          # Success: mark staged so the EXIT trap does NOT delete `$out`
+          # (a failure before this line leaves `staged=0` -> the trap
+          # removes the partial tree, so `tauri build` falls back to a
+          # system FFmpeg instead of bundling a broken one).
+          staged=1
+          echo "FFmpeg staged in $out (brew ffmpeg@7, arm64)"
+
+      - name: Install frontend deps
+        run: npm ci
+
+      # F10 GPU backends (`matrix.gpu`) are compiled into the binary at build
+      # time, so the runner needs the *build* toolchains: Vulkan SDK (glslc +
+      # loader) + SPIRV-Headers for Vulkan, the CUDA toolkit (nvcc + import
+      # libs) for CUDA. Pinned + SHA256-verified (supply-chain, like the pinned
+      # actions). These installs are also the SOURCE of the *runtime* GPU libs:
+      # the "Stage GPU runtime libs" step copies cublas/cublasLt/cudart + the
+      # vulkan loader OUT of these exact trees into a staged dir, then overwrites
+      # the two CI-written files (NSIS .nsh / WiX .wxs) so the installers ship
+      # them (AppImage via linuxdeploy) — zero drift between what the binary
+      # links and what it loads. macOS
+      # `metal` needs no extra toolchain (system clang++) and ships no runtime
+      # lib (Metal = system frameworks).
+      - name: GPU toolchains (Linux — Vulkan SDK + SPIRV-Headers + CUDA)
+        if: matrix.os == 'ubuntu-22.04' && matrix.gpu != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          # --- Vulkan SDK 1.4.363.0 (glslc + the vulkan loader) ---
+          # ubuntu-22.04 glibc = 2.35, exactly the SDK's floor.
+          curl -fsSL -o vulkansdk.tar.xz "https://sdk.lunarg.com/sdk/download/1.4.363.0/linux/vulkan_sdk.tar.xz"
+          echo "197962f5cbf80baf2775a03336a01cee7c8745686c65aaa70d3f751ade4d7e43  vulkansdk.tar.xz" | sha256sum -c -
+          tar -xf vulkansdk.tar.xz -C /opt
+          SDK="/opt/1.4.363.0/x86_64"
+          # --- SPIRV-Headers (find_package CONFIG ggml-vulkan requires) ---
+          # Pinned to the SDK's tag (commit 496543121ce6419f23d6fa5d7194ba66c36212d2);
+          # header-only; installed into the SDK prefix so `VULKAN_SDK` (below,
+          # appended to CMAKE_PREFIX_PATH by the vendored ggml CMake) covers it.
+          git clone --depth 1 --branch vulkan-sdk-1.4.363.0 https://github.com/KhronosGroup/SPIRV-Headers /tmp/spirv
+          cmake -S /tmp/spirv -B /tmp/spirv-b -DSPIRV_HEADERS_INSTALL=ON -DCMAKE_INSTALL_PREFIX="$SDK"
+          cmake --build /tmp/spirv-b --target install
+          # --- CUDA toolkit 12.8.0 (nvcc + lib64 import libs) ---
+          # `deb (local)`: a self-contained local apt repo (every 12.8.x
+          # .deb inside, SHA256-verified like the other toolchains). The
+          # metapackage `cuda-toolkit-12-8` pins the 12.8.0 branch: nvcc
+          # (cuda-compiler-12-8) + libcublas/Lt + libcudart
+          # (cuda-libraries-12-8) land in /usr/local/cuda-12.8 with the
+          # /usr/local/cuda symlink — the same layout the .run used (the
+          # .run's own log is unavailable on the runner when it fails,
+          # and the deb is the documented deterministic alternative).
+          curl -fsSL -o cuda-repo.deb "https://developer.download.nvidia.com/compute/cuda/12.8.0/local_installers/cuda-repo-ubuntu2204-12-8-local_12.8.0-570.86.10-1_amd64.deb"
+          echo "631aa73c3816ef0fdcc414840e1df281dac506a506157ab3ae81941075c811f4  cuda-repo.deb" | sha256sum -c -
+          sudo dpkg -i cuda-repo.deb
+          sudo cp /var/cuda-repo-ubuntu2204-12-8-local/cuda-485B8195-keyring.gpg /usr/share/keyrings/
+          sudo apt-get update
+          # `=12.8.0-1` pins the metapackage; its deps (compiler + libraries)
+          # resolve inside this frozen self-contained repo (SHA256-pinned),
+          # so the result is deterministic.
+          sudo apt-get install -y cuda-toolkit-12-8=12.8.0-1
+          # The deb lands the toolkit in /usr/local/cuda-12.8; make sure the
+          # /usr/local/cuda the rest of the pipeline reads (CUDA_PATH,
+          # LD_LIBRARY_PATH) points at it.
+          [ -e /usr/local/cuda ] || sudo ln -s /usr/local/cuda-12.8 /usr/local/cuda
+          # Verify the EXACT artifacts the pipeline consumes — fail loud rather
+          # than ship an AppImage missing a hard-import .so (the 4 runtime libs
+          # the "Verify AppImage" step later proves are bundled).
+          [ -x /usr/local/cuda/bin/nvcc ] || { echo "nvcc missing in /usr/local/cuda/bin"; ls -la /usr/local/cuda-12.8/bin 2>/dev/null || true; exit 1; }
+          for f in libcublas.so.12 libcublasLt.so.12 libcudart.so.12; do
+            [ -f "/usr/local/cuda/lib64/$f" ] || { echo "missing $f in /usr/local/cuda/lib64"; ls -la /usr/local/cuda/lib64 | grep -iE 'cublas|cudart' || true; exit 1; }
+          done
+          /usr/local/cuda/bin/nvcc --version | head -1
+          echo "CUDA runtime libs OK: libcublas/Lt/cudart present in /usr/local/cuda/lib64"
+          # Persist VULKAN_SDK / CUDA_PATH for the Bundle step (build.rs reads
+          # them; glslc + nvcc must be on the Bundle step's PATH).
+          # TLDL_CUDA_ARCHS is a workflow `env:` (see top) so the `target/`
+          # cache key can reference it via the `env:` context — it is NOT
+          # persisted here (a GITHUB_ENV var is invisible to `${{ env.* }}`).
+          echo "VULKAN_SDK=$SDK" >> "$GITHUB_ENV"
+          echo "CUDA_PATH=/usr/local/cuda" >> "$GITHUB_ENV"
+          echo "$SDK/bin" >> "$GITHUB_PATH"
+          echo "/usr/local/cuda/bin" >> "$GITHUB_PATH"
+
+      - name: GPU toolchains (Windows — Vulkan SDK + SPIRV-Headers)
+        if: matrix.os == 'windows-2022' && matrix.gpu != ''
+        shell: pwsh
+        run: |
+          # `--root`: install the Vulkan SDK to a known prefix; we set PATH/env
+          # below (no registry / no user-PATH side effects needed on the runner).
+          $sdk = 'C:\VulkanSDK-1.4.363.0'
+          # --- Vulkan SDK 1.4.363.0 (glslc + the vulkan-1.dll loader) ---
+          $vsdk = 'vulkansdk-windows-X64-1.4.363.0.exe'
+          Invoke-WebRequest -UseBasicParsing -Uri 'https://sdk.lunarg.com/sdk/download/1.4.363.0/windows/vulkan_sdk.exe' -OutFile $vsdk
+          $vh = (Get-FileHash -Algorithm SHA256 $vsdk).Hash.ToLower()
+          if ($vh -ne '94a82d378f7a5e3e54c9db7d2fb7016af136e14ac0a18dbf0f2f67a36352d141') { throw "Vulkan SDK SHA256 mismatch: $vh" }
+          # `& ".\$vsdk"`: a BARE name is resolved against the PATH only (not
+          # the CWD) -> "not recognized as a cmdlet". `--root` is LunarG's
+          # documented silent-install flag (creates the dir if absent).
+          & ".\$vsdk" --root $sdk --accept-licenses --default-answer --confirm-command install
+          # The SDK content lands in <root>\x86_64 (the zip layout) or directly
+          # in <root>: detect, don't assume — drives VULKAN_SDK (below), the
+          # SPIRV-Headers prefix and glslc on PATH.
+          $sdkRoot = if (Test-Path "$sdk\x86_64\bin\glslc.exe") { "$sdk\x86_64" } elseif (Test-Path "$sdk\bin\glslc.exe") { $sdk } else { throw "Vulkan SDK layout inattendu sous $sdk (glslc.exe introuvable)" }
+          # --- SPIRV-Headers (find_package CONFIG ggml-vulkan requires) ---
+          # Pinned to the SDK's tag (commit 496543121ce6419f23d6fa5d7194ba66c36212d2);
+          # header-only; installed into the SDK prefix so `VULKAN_SDK`
+          # (appended to CMAKE_PREFIX_PATH by the vendored ggml CMake) covers
+          # the `SPIRV-HeadersConfig.cmake`.
+          git clone --depth 1 --branch vulkan-sdk-1.4.363.0 https://github.com/KhronosGroup/SPIRV-Headers "$env:TEMP/spirv"
+          cmake -S "$env:TEMP/spirv" -B "$env:TEMP/spirv-b" -DSPIRV_HEADERS_INSTALL=ON -DCMAKE_INSTALL_PREFIX="$sdkRoot"
+          cmake --build "$env:TEMP/spirv-b" --target install
+          # Persist for the Bundle step (build.rs reads VULKAN_SDK; glslc must
+          # be on the Bundle step's PATH). The CUDA toolkit is installed by the
+          # `cuda-toolkit` action (next step), which sets CUDA_PATH (GITHUB_ENV)
+          # + CUDA_PATH/bin (GITHUB_PATH) itself.
+          Add-Content -Path $env:GITHUB_ENV -Value "VULKAN_SDK=$sdkRoot"
+          Add-Content -Path $env:GITHUB_PATH -Value "$sdkRoot\bin"
+
+      # CUDA toolkit 12.8.0 (nvcc + the cublas/cudart/thrust sub-packages).
+      # The `cuda-toolkit` action downloads the FULL `cuda_12.8.0_571.96_
+      # windows.exe` and runs it SILENT with ONLY the `sub-packages` listed
+      # (the action appends `_12.8` to each). Listing ONLY toolkit sub-packages
+      # (NO `Display.Driver`) skips the NVIDIA driver — headless-safe: the
+      # runner is GPU-LESS, and the default (no-subpackage) install would try
+      # the *driver*, which fails (no GPU) and ABORTS the whole install,
+      # leaving an EMPTY tree (zero DLLs). The action sets CUDA_PATH (GITHUB_ENV)
+      # + CUDA_PATH/bin (GITHUB_PATH). `sub-packages` names are UNSUFFIXED —
+      # the action appends `_<major>.<minor>` (cf. its `installer.ts`).
+      - name: CUDA toolkit 12.8.0 (Windows) — cuda-toolkit action
+        if: matrix.os == 'windows-2022' && matrix.gpu != ''
+        uses: Jimver/cuda-toolkit@b8bf9c6c28f8a92fbb04dcfcaee872e60c57462d
+        with:
+          cuda: '12.8.0'
+          method: 'local'
+          # `thrust` is header-ONLY: there is NO `thrust_dev_12.8` in the 12.8
+          # subpackage table (the `_dev` pairs exist for nvrtc/cufft/curand/
+          # cusolver/cusparse/npp/nvjpeg — not thrust); CUB ships under
+          # `thrust/cub` in the same package. Listing an unknown subpackage
+          # would make the installer fail.
+          sub-packages: '["nvcc", "cudart", "cublas", "cublas_dev", "thrust"]'
+
+      # Verify the toolkit landed.
+      - name: Verify CUDA toolkit (Windows)
+        if: matrix.os == 'windows-2022' && matrix.gpu != ''
+        shell: pwsh
+        run: |
+          # The `cuda-toolkit` action installed ONLY the sub-packages above
+          # (NO NVIDIA driver — headless-safe) to the Windows default
+          # C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8 (the same
+          # path the staging step + build.rs `CUDA_PATH` use). Verify nvcc
+          # landed — fail loud HERE (attributable to the install) rather than
+          # let the later staging step fail with a confusing "no DLLs in the
+          # tree".
+          $cudaPath = 'C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8'
+          if (-not (Test-Path "$cudaPath\bin\nvcc.exe")) {
+            Write-Output "nvcc absent — CUDA v12.8 tree contents:"
+            Get-ChildItem -Path $cudaPath -Recurse -ErrorAction SilentlyContinue | ForEach-Object { Write-Output $_.FullName } | Select-Object -First 200
+            throw "CUDA 12.8.0 toolkit non installé (nvcc introuvable) — sub-packages incomplet ?"
+          }
+          # TLDL_CUDA_ARCHS is a workflow `env:` (see top) so the `target/`
+          # cache key can reference it via the `env:` context — it is NOT
+          # persisted here (a GITHUB_ENV var is invisible to `${{ env.* }}`).
+          # build.rs reads it from the process env when TLDL_GPU=cuda.
+
+
+      # Stage the GPU runtime libs (F10). The binary HARD-imports
+      # cublas/cublasLt/cudart (+ vulkan-1) — resolved by the dynamic loader at
+      # image load, BEFORE any Rust runs — so the installers must ship them
+      # where the loader looks:
+      #   - NSIS  -> the step overwrites `bundle/nsh/gpu-runtime.nsh` with the
+      #             4 `File`/`Delete` directives (staged dir baked in), which
+      #             install NEXT TO the exes ($INSTDIR). `File` is a compile-
+      #             time directive — a runtime ${If} cannot guard it — so the
+      #             empty-vs-full decision is made by THIS step (the checked-
+      #             in default is the empty form);
+      #   - MSI   -> the step overwrites `bundle/wix/gpu-runtime.wxs` with the
+      #             fragment's `Component` gaining its 4 `File` entries (the
+      #             component is referenced into the product by the STATIC
+      #             `bundle > windows > wix > componentRefs` in
+      #             tauri.conf.json — so the checked-in default keeps an EMPTY
+      #             component of the same Id, never an empty fragment).
+      #             candle runs with a CLEARED env (the bundler passes only
+      #             SYSTEMROOT/TMP/TEMP/TAURI*), so NO `$(env…)` guard is
+      #             possible — the path is baked in, like the .nsh;
+      #   - AppImage -> no staging at all: the Bundle step's LD_LIBRARY_PATH
+      #             lets linuxdeploy resolve + bundle the libs itself (verified
+      #             by the post-Bundle "Verify AppImage" step).
+      # Source = the CI's OWN installs (CUDA 12.8.0 + Vulkan SDK 1.4.363.0, from
+      # the toolchain steps) — the exact libs the binary was linked against.
+      # (macOS needs nothing: Metal is system frameworks.)
+      - name: Stage GPU runtime libs (Windows)
+        if: matrix.os == 'windows-2022'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $nsh = Join-Path $env:GITHUB_WORKSPACE 'src-tauri/bundle/nsh/gpu-runtime.nsh'
+          $wxs = Join-Path $env:GITHUB_WORKSPACE 'src-tauri/bundle/wix/gpu-runtime.wxs'
+          # NOTE: the NSIS macro names are case-sensitive — the template checks
+          # `!ifmacrodef NSIS_HOOK_PREINSTALL` / `NSIS_HOOK_PREUNINSTALL`
+          # (all-caps `HOOK`). ASCII, no BOM (NSIS/WiX preprocessors).
+          if ('${{ matrix.gpu }}' -eq '') {
+            # Lever: plain CPU-only installers — the checked-in defaults ARE the
+            # empty forms (empty NSIS macros / empty WiX component), nothing to
+            # write.
+            exit 0
+          }
+          $stage = Join-Path $env:RUNNER_TEMP 'tldl-gpu-stage'
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+          # The runtime DLLs' exact folder is install-dependent (the silent
+          # `.exe` may lay them under `bin`, `bin\x64`, or a third spot) —
+          # so RECURSIVE-SEARCH under the CUDA root rather than assume a
+          # folder; on a miss, DUMP every `*.dll` of the tree so the real
+          # layout is visible in the log (and the fix is a one-liner).
+          $cudaRoot = 'C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8'
+          foreach ($n in @('cublas64_12.dll', 'cublasLt64_12.dll', 'cudart64_12.dll')) {
+            $hit = Get-ChildItem -Path $cudaRoot -Filter $n -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $hit) {
+              Write-Output "=== $n introuvable sous $cudaRoot — tous les *.dll du tree : ==="
+              Get-ChildItem -Path $cudaRoot -Filter '*.dll' -Recurse -ErrorAction SilentlyContinue | ForEach-Object { Write-Output $_.FullName }
+              throw "DLL manquante (CUDA 12.8.0) : $n introuvable sous $cudaRoot"
+            }
+            Copy-Item $hit.FullName -Destination $stage
+          }
+          # The Vulkan *loader* (`vulkan-1.dll`) is NOT part of the SDK install
+          # (the 289 MB `vulkansdk-...exe` lays the dev tools + `VkLayer_*` in
+          # `Bin\` and the `vulkan-1.lib` *import* lib in `Lib\`, but NOT the
+          # loader). The loader ships in the SEPARATE Vulkan *runtime* — which
+          # the SDK install also runs, dropping `vulkan-1.dll` into
+          # `C:\Windows\System32` (the OS system dir, the same location the GPU
+          # driver's own runtime uses). So: look in `System32` FIRST (the
+          # loader the install dropped), else the SDK root (recursive — in case
+          # a layout change nests it there), else a `VulkanRT\` tree; on a miss,
+          # DUMP both `System32\vulkan-*.dll` and the SDK root `*.dll` so the
+          # real state is visible in the log (and the fix is a one-liner).
+          $vk = Get-Item 'C:\Windows\System32\vulkan-1.dll' -ErrorAction SilentlyContinue
+          if (-not $vk) {
+            $vk = Get-ChildItem -Path $env:VULKAN_SDK -Filter 'vulkan-1.dll' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          }
+          if (-not $vk) {
+            foreach ($rt in @('C:\Program Files\VulkanRT', 'C:\Program Files (x86)\VulkanRT')) {
+              if (Test-Path $rt) {
+                $vk = Get-ChildItem -Path $rt -Filter 'vulkan-1.dll' -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+                if ($vk) { break }
+              }
+            }
+          }
+          if (-not $vk) {
+            Write-Output "=== vulkan-1.dll introuvable (System32 + SDK tree) : ==="
+            Write-Output "--- C:\Windows\System32\vulkan-*.dll:"
+            Get-ChildItem 'C:\Windows\System32' -Filter 'vulkan-*.dll' -ErrorAction SilentlyContinue | ForEach-Object { Write-Output $_.FullName }
+            Write-Output "--- tous les *.dll sous $env:VULKAN_SDK:"
+            Get-ChildItem -Path $env:VULKAN_SDK -Filter '*.dll' -Recurse -ErrorAction SilentlyContinue | ForEach-Object { Write-Output $_.FullName }
+            throw "DLL manquante (Vulkan SDK) : vulkan-1.dll introuvable (System32 + SDK tree)"
+          }
+          Write-Output "vulkan-1.dll source : $($vk.FullName)"
+          Copy-Item $vk.FullName -Destination $stage
+          Get-ChildItem $stage | Select-Object Name, Length
+          # Overwrite the NSIS hooks with the staged dir baked in (the
+          # checked-in default is the empty form — see gpu-runtime.nsh for the
+          # full rationale).
+          $nshTpl = @(
+            '!macro NSIS_HOOK_PREINSTALL',
+            "  File `"$stage\cublas64_12.dll`"",
+            "  File `"$stage\cublasLt64_12.dll`"",
+            "  File `"$stage\cudart64_12.dll`"",
+            "  File `"$stage\vulkan-1.dll`"",
+            '!macroend',
+            '!macro NSIS_HOOK_PREUNINSTALL',
+            '  Delete "$INSTDIR\cublas64_12.dll"',
+            '  Delete "$INSTDIR\cublasLt64_12.dll"',
+            '  Delete "$INSTDIR\cudart64_12.dll"',
+            '  Delete "$INSTDIR\vulkan-1.dll"',
+            '!macroend'
+          )
+          ($nshTpl -join "`r`n") | Set-Content -Path $nsh -Encoding ascii -NoNewline
+          # Overwrite the WiX fragment the same way: the SAME component Id as
+          # the checked-in default (tauri.conf.json `componentRefs` references
+          # it STATICALLY — see gpu-runtime.wxs for the full rationale), now
+          # with its 4 File entries. No Feature here: the bundler's main.wxs
+          # links the component into its own `External` Feature.
+          $wxsTpl = @(
+            '<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">',
+            '    <Fragment>',
+            '        <DirectoryRef Id="INSTALLDIR">',
+            '            <Component Id="TldlGpuRuntimeLibs" Guid="{62B5367B-03EE-489F-A394-DB5E5A0409AB}" Win64="yes">',
+            "                <File Source=`"$stage\cublas64_12.dll`"/>",
+            "                <File Source=`"$stage\cublasLt64_12.dll`"/>",
+            "                <File Source=`"$stage\cudart64_12.dll`"/>",
+            "                <File Source=`"$stage\vulkan-1.dll`"/>",
+            '            </Component>',
+            '        </DirectoryRef>',
+            '    </Fragment>',
+            '</Wix>'
+          )
+          ($wxsTpl -join "`r`n") | Set-Content -Path $wxs -Encoding ascii -NoNewline
+
+      # `tldl-llm` is a `[[bin]]` target (src/tldl_llm_bin.rs), so the app build's
+      # `cargo build --bins` compiles it into `target/` and the Tauri bundler ships
+      # it next to the main exe — NO pre-stage, NO `bundle.externalBin`. (Putting it
+      # in `externalBin` *as well* would register it a SECOND time as an external
+      # binary -> WiX ICE30: "two components own tldl-llm.exe".) The dev tools
+      # (`tldl-manifest`, `tldl-e2e`) are `required-features=["dev-tools"]` -> a
+      # release build (feature off) neither builds nor bundles them.
+
+      # Frontend (`beforeBuildCommand: npm run build`) + app cargo build + bundle.
+      # `cargo build --bins` compiles `tldl` + `tldl-llm` (both `[[bin]]`); the
+      # bundler ships `tldl-llm` next to the main exe (auto-bundled — see the
+      # note above; no `--config` / no `bundle.externalBin`).
+      # Cache `target/` (Rust deps + the C++ engines from build.rs: whisper +
+      # llama ggml, incl. the nvcc CUDA objects + the Vulkan shader-gen). A
+      # warm cache skips BOTH the ~500-crate Rust dep recompile AND the C++
+      # rebuild (build.rs's `rerun-if-*` gate is unchanged + `out/` is
+      # restored), so a repeat push is a fast incremental build, not a full
+      # 3-4 h one. Key = triple + gpu + archs + Cargo.lock + build.rs +
+      # vendor SHAs (a vendor bump / arch change / build.rs change = a fresh
+      # key). `continue-on-error`: a >10 GB `target/` degrades gracefully
+      # (no cache) rather than breaking the build.
+      - name: Cache target (Rust deps + C++ engines)
+        uses: actions/cache@1bd1e32a3bdc45362d1e726936510720a7c30a57
+        continue-on-error: true
+        with:
+          path: src-tauri/target
+          key: target-v1-${{ matrix.triple }}-${{ matrix.gpu }}-${{ env.TLDL_CUDA_ARCHS }}-${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/build.rs') }}-${{ env.WHISPER_SHA }}-${{ env.LLAMA_SHA }}
+          restore-keys: |
+            target-v1-${{ matrix.triple }}-${{ matrix.gpu }}-
+
+      - name: Bundle (tauri build)
+        env:
+          # Linux AppImage: the `linuxdeploy` tool is itself an AppImage that
+          # Tauri runs to produce the `.AppImage`. AppImages normally FUSE-
+          # *mount* to run, but GitHub runners have no `/dev/fuse` (even with
+          # libfuse2) -> "failed to run linuxdeploy". `APPIMAGE_EXTRACT_AND_
+          # RUN=1` makes the AppImage *extract* and run instead of mounting.
+          # Inert on Windows/macOS (no AppImage there).
+          # `NO_STRIP=true` is the real fix: linuxdeploy's *bundled* `strip`
+          # (binutils 2.35) crashes on the `.relr.dyn` sections of modern
+          # system libs (glibc >= 2.35, RELR) -> "failed to run linuxdeploy"
+          # with no detail; NO_STRIP skips the strip pass (tauri#14796).
+          # F10: the GPU backend SET compiled into this binary (`matrix.gpu`):
+          # `cuda,vulkan` (win/linux) or `metal` (macOS). build.rs reads it.
+          # The CPU base is ALWAYS compiled regardless, so an *empty* value
+          # would still yield a viable CPU-only binary — that one-line env is
+          # the instant revert lever if the GPU build proves too heavy/flaky
+          # for CI (see docs/ci.md "GPU backends (F10)").
+          TLDL_GPU: ${{ matrix.gpu }}
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+          NO_STRIP: "true"
+          # The "Stage GPU runtime libs" step (windows jobs) has already
+          # overwritten `bundle/nsh/gpu-runtime.nsh` + `bundle/wix/
+          # gpu-runtime.wxs` with the staged dir baked in (or with the empty
+          # forms on the `TLDL_GPU=""` lever) — the bundler reads those files
+          # below; no env is involved (candle runs with a cleared env).
+          # LD_LIBRARY_PATH: lets linuxdeploy RESOLVE the hard-imported
+          # libcublas.so.12 / libcublasLt.so.12 / libcudart.so.12 / libvulkan.so.1
+          # so it bundles them into the AppImage (lib/ + RUNPATH patch). Both
+          # Vulkan-SDK subdirs are exposed (the loader lands in `lib64` or
+          # `lib` — same detection as the staging step). Inert on win/macos;
+          # an empty $VULKAN_SDK (lever mode) is harmless — no such imports then.
+          LD_LIBRARY_PATH: '${{ env.VULKAN_SDK }}/lib64:${{ env.VULKAN_SDK }}/lib:/usr/local/cuda/lib64'
+        run: npm run tauri build -- ${{ matrix.target }}
+
+      # F10: prove linuxdeploy actually bundled the GPU runtime libs into the
+      # AppImage (catches a silent "linuxdeploy did not bundle" regression).
+      # Extracts the image in extract-and-run mode (no /dev/fuse on the
+      # runner — same trick as the Bundle step) and requires the 4 hard-import
+      # .so files to be present. GPU jobs only: the CPU-only lever binary has
+      # no such imports, nothing to verify.
+      - name: Verify AppImage bundles the GPU runtime libs (Linux)
+        if: matrix.os == 'ubuntu-22.04' && matrix.gpu != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          img=$(ls src-tauri/target/release/bundle/appimage/*.AppImage)
+          img=$(realpath "$img")
+          # `--appimage-extract` unpacks the payload WITHOUT FUSE (headless-
+          # safe) and LEAVES the dir. The EMBEDDED runtime (AppImage/
+          # type2-runtime, embedded by appimagetool) HARDCODES the extraction
+          # prefix to `squashfs-root/` RELATIVE TO ITS CWD (`runtime.c`:
+          # `extract_appimage(..., "squashfs-root/", ...)`); there is NO
+          # env/flag to pin the target — `APPIMAGE_EXTRACT_DIR` is ignored
+          # by the runtime, and the 2nd positional arg is a file PATTERN,
+          # not a dir. So run the extraction FROM a clean temp CWD and
+          # inspect `squashfs-root` there (the prior failure: the extraction
+          # landed in the step's CWD — the repo root — while we looked in
+          # `$exdir` / `<img>.extracted`). No `APPIMAGE_EXTRACT_AND_RUN`
+          # either: that mode extracts to a TEMP dir, RUNS the app, and
+          # REMOVES the dir on exit — leaving nothing to inspect.
+          exdir=$(mktemp -d)
+          cd "$exdir"
+          "$img" --appimage-extract
+          if [ ! -d squashfs-root ]; then
+            echo "extraction produced no squashfs-root in $exdir — the self-extract failed:"
+            ls -la "$exdir"
+            exit 1
+          fi
+          exdir="$exdir/squashfs-root"
+          for n in libcublas.so.12 libcublasLt.so.12 libcudart.so.12 libvulkan.so.1; do
+            if ! find "$exdir" -name "$n" | grep -q .; then
+              echo "$n absent from the AppImage"
+              echo "=== *.so* present in the image: ==="
+              find "$exdir" -name '*.so*' | head -80
+              exit 1
+            fi
+          done
+          echo "AppImage bundles the 4 GPU runtime libs — OK"
+
+      # Create/update the single *draft* release and attach this OS's installers.
+      # `fail-fast: false` keeps the other OS jobs running if one fails.
+      # `if: success()`: a failed build must NOT create/refresh the draft.
+      # `fail_on_unmatched_files: true`: a `matrix.files` glob that matches
+      # nothing FAILS the step — the old silent "does not match any files"
+      # shipped an EMPTY draft (see docs/ci.md "Installer output paths").
+      # Pinned by SHA (supply-chain): v2.6.2.
+      - name: Create/update draft release + upload
+        if: success()
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65
+        with:
+          tag_name: v${{ env.APP_VERSION }}
+          name: v${{ env.APP_VERSION }}
+          draft: true
+          prerelease: false
+          generate_release_notes: false
+          fail_on_unmatched_files: true
+          body: |
+            TL;DL v${{ env.APP_VERSION }} — 100 % local AI (transcription + structured summary).
+
+            Installers:
+            - Windows: NSIS `.exe` + MSI
+            - Linux: `.AppImage`
+            - macOS: Apple Silicon (arm64) `.dmg`
+
+            > Draft — review the assets, then publish (see `docs/ci.md`).
+          files: ${{ matrix.files }}

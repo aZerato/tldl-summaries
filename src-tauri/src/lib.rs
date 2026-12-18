@@ -1,9 +1,10 @@
 pub mod asr;
 mod commands;
-mod config;
+pub mod config;
+pub mod diar;
 pub mod gpu;
-mod llm;
-mod media;
+pub mod llm;
+pub mod media;
 pub mod models;
 pub mod pipeline;
 pub mod storage;
@@ -52,6 +53,8 @@ pub fn run() {
             commands::list_devices,
             commands::get_config,
             commands::set_config,
+            commands::save_export,
+            commands::download_custom_model,
         ])
         .run(tauri::generate_context!())
         .expect("erreur au démarrage de Tauri");

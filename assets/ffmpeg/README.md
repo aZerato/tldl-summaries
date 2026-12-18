@@ -1,8 +1,8 @@
-# FFmpeg embarqué (tâche à venir)
+# Bundled FFmpeg (to do)
 
-Contrainte C5 : la vidéo est convertie en audio **dans** l'app.
-À l'étape « bundling », on posera ici les binaires statiques par plateforme
-(`ffmpeg` + `ffprobe`) :
+Constraint C5: the video is converted to audio **in** the app.
+At the "bundling" step, the static binaries per platform
+(`ffmpeg` + `ffprobe`) will be placed here:
 
 ```
 assets/ffmpeg/
@@ -12,5 +12,5 @@ assets/ffmpeg/
 └─ x86_64-unknown-linux-gnu/ffmpeg
 ```
 
-En attendant, le noyau utilise l'env `TLDL_FFMPEG_DIR` (dossier de binaires)
-ou le `PATH` système (cf. `src-tauri/src/media.rs`).
+In the meantime, the core uses the `TLDL_FFMPEG_DIR` env var (binaries folder)
+or the system `PATH` (cf. `src-tauri/src/media.rs`).

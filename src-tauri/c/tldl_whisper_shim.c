@@ -1,20 +1,20 @@
 /*
- * Shim C minimal au-dessus de whisper.cpp.
+ * Minimal C shim over whisper.cpp.
  *
- * Raison d'être : `whisper_full_params` et `whisper_context_params` sont de
- * gros structs C (pointeurs de fonctions imbriqués, sous-structs, ordre et
- * alignement dépendants de l'implémentation MSVC). Les décrire *à la main*
- * en Rust est source d'erreurs silencieuses. On les remplit ici, côté C, et
- * on n'expose à Rust qu'une API plate de fonctions simples (entiers,
- * pointeurs, tableaux).
+ * Reason for being: `whisper_full_params` and `whisper_context_params` are
+ * big C structs (nested function pointers, sub-structs, order and
+ * alignment dependent on the MSVC implementation). Describing them *by
+ * hand* in Rust is a source of silent errors. We fill them in here, C
+ * side, and only expose to Rust a flat API of simple functions
+ * (integers, pointers, arrays).
  *
- * Ce fichier est compilé en C (l'API whisper.h est compatible C) et lié
- * avec les libs statiques `whisper` + `ggml` produites par CMake
- * (voir build.rs).
+ * This file is compiled as C (the whisper.h API is C-compatible) and
+ * linked with the static libs `whisper` + `ggml` produced by CMake
+ * (see build.rs).
  *
- * Contrat d'audio : PCM 16-bit signé, 16 kHz, mono (WAV produit par
- * media::to_wav_16k). La conversion s16 → f32 est faite ici, une fois,
- * au moment de l'appel.
+ * Audio contract: PCM 16-bit signed, 16 kHz, mono (WAV produced by
+ * media::to_wav_16k). The s16 → f32 conversion is done here, once,
+ * at the call moment.
  */
 
 #include <stdint.h>
@@ -23,22 +23,22 @@
 
 #include "whisper.h"
 
-/* Poignée opaque : un contexte whisper + options. */
+/* Opaque handle: a whisper context + options. */
 typedef struct {
     struct whisper_context *ctx;
     int n_threads;
 } TldlWhisper;
 
 /*
- * Progression (0..100), globale au processus : une seule transcription à la
- * fois par construction (ASR/LLM jamais concurrents).
+ * Progress (0..100), global to the process: only one transcription at a
+ * time by construction (ASR/LLM never concurrent).
  */
 static int g_progress = 0;
 
 static void tldl_progress_cb(struct whisper_context *ctx,
-                             struct whisper_state *state,
-                             int progress,
-                             void *user_data) {
+                              struct whisper_state *state,
+                              int progress,
+                              void *user_data) {
     (void)ctx;
     (void)state;
     (void)user_data;
@@ -48,9 +48,9 @@ static void tldl_progress_cb(struct whisper_context *ctx,
 }
 
 /*
- * Initialise un contexte whisper.
- * Retourne NULL si le modèle n'a pas pu être chargé.
- * use_gpu : 0 = CPU, 1 = GPU (CUDA — sans effet sur une build CPU-only).
+ * Initializes a whisper context.
+ * Returns NULL if the model could not be loaded.
+ * use_gpu: 0 = CPU, 1 = GPU (CUDA — no effect on a CPU-only build).
  */
 TldlWhisper *tldl_whisper_init(const char *model_path, int use_gpu, int n_threads) {
     struct whisper_context_params cp = whisper_context_default_params();
@@ -63,8 +63,8 @@ TldlWhisper *tldl_whisper_init(const char *model_path, int use_gpu, int n_thread
         free(w);
         return NULL;
     }
-    /* 0 (ou moins) = « pas de préférence » : on garde la valeur par défaut
-     * de whisper_full_default_params (min(4, nb de cœurs)). */
+    /* 0 (or less) = "no preference": we keep the default value
+     * of whisper_full_default_params (min(4, number of cores)). */
     w->n_threads = n_threads;
     return w;
 }
@@ -75,20 +75,20 @@ void tldl_whisper_free(TldlWhisper *w) {
     free(w);
 }
 
-/* Progression de la transcription en cours (0..100), -1 si aucune. */
+/* Progress of the transcription in progress (0..100), -1 if none. */
 int tldl_whisper_get_progress(void) {
     return g_progress;
 }
 
 /*
- * Transcrit `samples` (PCM s16, 16 kHz, mono) de `n_samples` échantillons.
- * `language` : "auto" (détection) ou un code ISO ("fr", "en", ...).
- * Retourne le code de `whisper_full` (0 = ok, -1 = erreur d'usage).
+ * Transcribes `samples` (PCM s16, 16 kHz, mono) of `n_samples` samples.
+ * `language`: "auto" (detection) or an ISO code ("fr", "en", ...).
+ * Returns the code of `whisper_full` (0 = ok, -1 = usage error).
  */
 int tldl_whisper_transcribe_s16(TldlWhisper *w,
-                                const int16_t *samples,
-                                int n_samples,
-                                const char *language) {
+                                 const int16_t *samples,
+                                 int n_samples,
+                                 const char *language) {
     if (!w || !w->ctx || !samples || n_samples <= 0) return -1;
 
     struct whisper_full_params wp = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
@@ -96,9 +96,9 @@ int tldl_whisper_transcribe_s16(TldlWhisper *w,
         wp.n_threads = w->n_threads;
     }
     /*
-     * `detect_language=true` fait « détecter puis retourner » (aucune
-     * transcription) dans v1.9.5 : on laisse donc false et on passe
-     * "auto" comme langue — whisper_full détecte la langue ET transcrit.
+     * `detect_language=true` does "detect then return" (no transcription)
+     * in v1.9.5: we therefore leave it false and pass "auto" as the
+     * language — whisper_full detects the language AND transcribes.
      */
     wp.language = (language != NULL && strcmp(language, "auto") != 0) ? language : (const char *)"auto";
     wp.suppress_blank = true;
@@ -107,7 +107,7 @@ int tldl_whisper_transcribe_s16(TldlWhisper *w,
     wp.progress_callback = tldl_progress_cb;
     wp.progress_callback_user_data = (void *)0;
 
-    /* whisper_full() ne prend que du f32 : conversion locale, libérée après. */
+    /* whisper_full() only takes f32: local conversion, freed after. */
     float *f = (float *)malloc((size_t)n_samples * sizeof(float));
     if (!f) return -1;
     for (int i = 0; i < n_samples; ++i) {
@@ -125,9 +125,9 @@ int tldl_whisper_n_segments(TldlWhisper *w) {
     return whisper_full_n_segments(w->ctx);
 }
 
-/* Horodatages d'un segment, en centièmes de seconde. */
+/* Timestamps of a segment, in hundredths of a second. */
 void tldl_whisper_get_segment_time(TldlWhisper *w, int i,
-                                   int64_t *t0_cs, int64_t *t1_cs) {
+                                    int64_t *t0_cs, int64_t *t1_cs) {
     if (!w || !w->ctx) {
         if (t0_cs) *t0_cs = 0;
         if (t1_cs) *t1_cs = 0;
@@ -138,8 +138,8 @@ void tldl_whisper_get_segment_time(TldlWhisper *w, int i,
 }
 
 /*
- * Copie le texte du segment `i` dans `buf` (terminé par '\0').
- * Retourne la longueur copiée (hors '\0'), ou -1 si erreur.
+ * Copies the text of segment `i` into `buf` (terminated by '\0').
+ * Returns the length copied (without '\0'), or -1 on error.
  */
 int tldl_whisper_get_segment_text(TldlWhisper *w, int i, char *buf, int buf_len) {
     if (!w || !w->ctx || !buf || buf_len <= 0) return -1;
@@ -153,8 +153,8 @@ int tldl_whisper_get_segment_text(TldlWhisper *w, int i, char *buf, int buf_len)
 }
 
 /*
- * Langue détectée (code ISO, "fr", "en", ...) copiée dans `buf`.
- * Retourne la longueur copiée, ou -1 si inconnue.
+ * Detected language (ISO code, "fr", "en", ...) copied into `buf`.
+ * Returns the length copied, or -1 if unknown.
  */
 int tldl_whisper_lang_str(TldlWhisper *w, char *buf, int buf_len) {
     if (!w || !w->ctx || !buf || buf_len <= 0) return -1;

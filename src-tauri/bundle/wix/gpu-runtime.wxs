@@ -1,0 +1,44 @@
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+    <!--
+    GPU runtime libraries (F10) — WiX fragment. THIS FILE IS OVERWRITTEN BY
+    CI (the "Stage GPU runtime libs" step) on GPU jobs only: the component
+    below then gets its 4 File entries (cublas64_12 / cublasLt64_12 /
+    cudart64_12 / vulkan-1) with the staged dir baked in. On CPU-only jobs
+    (the `TLDL_GPU=""` revert lever) the step writes nothing — this checked-
+    in form is used as-is.
+
+    WHY the fragment is CI-written (no env, no guard): the Tauri bundler
+    runs candle with a CLEARED environment (only SYSTEMROOT / TMP / TEMP /
+    TAURI* pass through), so a `$(env.…)` guard can never resolve — the
+    staged path (owned by the CI step) is baked into the file itself.
+
+    WHY a fixed GUID (not `Guid="*"`): the component holds 4 VERSIONED files
+    (the DLLs) — WiX forbids auto-generated GUIDs on multi-file components
+    unless the keypath is a versioned file and the rest unversioned
+    (LGHT0368). A fixed GUID is stable across builds/upgrades, which is
+    what WiX wants for a component's identity anyway.
+
+    WHY an EMPTY component (not an empty Fragment) on the lever: the WiX
+    Fragment is an "atomic unit which can either be completely included or
+    excluded from a product" — light only pulls a fragment's contents into
+    the product when they are referenced by a *Ref element. The bundler's
+    main.wxs references it via `bundle > windows > wix > componentRefs`
+    ("TldlGpuRuntimeLibs" — see tauri.conf.json), which is STATIC config.
+    The reference must therefore resolve on EVERY build, so the checked-in
+    default keeps the component and drops only its Files: an empty component
+    installs nothing, but light links it cleanly.
+
+    The component lands in INSTALLDIR (defined in the bundler's main.wxs =
+    ProgramFiles\<product> — the SAME dir as tldl.exe / tldl-llm.exe):
+    the 4 DLLs are HARD imports resolved by the Windows loader at image
+    load, before any Rust code runs. Win64 is hardcoded "yes" (we only
+    ship x64); `$(var.Win64)` is defined in main.wxs and not visible from
+    this file.
+    -->
+    <Fragment>
+        <DirectoryRef Id="INSTALLDIR">
+            <Component Id="TldlGpuRuntimeLibs" Guid="{62B5367B-03EE-489F-A394-DB5E5A0409AB}" Win64="yes">
+            </Component>
+        </DirectoryRef>
+    </Fragment>
+</Wix>

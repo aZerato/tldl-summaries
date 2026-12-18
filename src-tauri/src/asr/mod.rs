@@ -1,9 +1,9 @@
 //! ASR — transcription (whisper.cpp, ADR-002).
 //!
-//! Branchement : shim C (`c/tldl_whisper_shim.c`) + libs statiques `whisper`
-//! et `ggml` compilées par CMake dans `build.rs`.
+//! Wiring: C shim (`c/tldl_whisper_shim.c`) + static `whisper` and `ggml`
+//! libs compiled by CMake in `build.rs`.
 //!
-//! Audio d'entrée : WAV PCM s16 16 kHz mono, produit par `media::to_wav_16k`.
+//! Input audio: WAV PCM s16 16 kHz mono, produced by `media::to_wav_16k`.
 
 use serde::{Deserialize, Serialize};
 use std::os::raw::{c_char, c_int};
@@ -15,29 +15,35 @@ use std::time::Duration;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Segment {
-    /// Début du segment, en secondes
+    /// Segment start, in seconds
     pub start: f64,
-    /// Fin du segment, en secondes
+    /// Segment end, in seconds
     pub end: f64,
     pub text: String,
+    /// F9: speaker of the segment ("Speaker 1", …) — diarization.
+    /// `None` if separation is disabled or unavailable (model absent);
+    /// the field is absent from the JSON in that case (no migration: earlier
+    /// rows re-read via `#[serde(default)]`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker: Option<String>,
 }
 
-// `Deserialize` : la transcription est relue depuis `records.transcription_json`
-// pour un re-résumé sans re-transcription (F15/F16 — `commands::re_summarize`).
+// `Deserialize`: the transcription is re-read from `records.transcription_json`
+// for a re-summary without re-transcription (F15/F16 — `commands::re_summarize`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Transcription {
-    /// Texte intégral (segments concaténés)
+    /// Full text (concatenated segments)
     pub text: String,
-    /// Segments horodatés
+    /// Timestamped segments
     pub segments: Vec<Segment>,
-    /// Langue détectée (code ISO, "fr", "en", ...)
+    /// Detected language (ISO code, "fr", "en", ...)
     pub language: String,
 }
 
 #[derive(Debug, Clone)]
 pub struct AsrConfig {
-    /// Identifiant du modèle (catalogue : models.rs)
+    /// Model identifier (catalog: models.rs)
     pub model: String,
     /// "auto" | "fr" | ...
     pub language: String,
@@ -46,15 +52,17 @@ pub struct AsrConfig {
 mod ffi {
     use std::os::raw::{c_char, c_int};
 
-    /// Poignée opaque (côté shim C).
+    /// Opaque handle (C shim side). The `u8` field (non-empty) is required:
+    /// a ZST is not FFI-safe — the type only exists behind
+    /// `*mut`/`*const TldlWhisper` (never dereferenced by value).
     #[repr(transparent)]
-    pub struct TldlWhisper;
+    pub struct TldlWhisper(u8);
 
-    // Lien par `#[link]` (et non `build.rs`) : les directives du build script
-    // s'appliqueraient à *tous* les cibles du paquet, et le binaire
-    // `tldl-llm` hériterait alors du ggml 0.29.0 de whisper.cpp — or ses
-    // symboles `ggml_*` doivent être résolus contre le ggml de llama.cpp
-    // (cf. `src/tldl_llm_bin.rs`). Ordre : shim → whisper → ggml.
+    // Linking via `#[link]` (and not `build.rs`): the build script directives
+    // would apply to *all* targets of the package, and the `tldl-llm` binary
+    // would then inherit whisper.cpp's ggml 0.29.0 — but its `ggml_*` symbols
+    // must be resolved against llama.cpp's ggml (see `src/tldl_llm_bin.rs`).
+    // Order: shim → whisper → ggml.
     #[link(name = "tldl_whisper_shim", kind = "static")]
     #[link(name = "whisper", kind = "static")]
     #[link(name = "ggml", kind = "static")]
@@ -92,43 +100,93 @@ mod ffi {
 }
 use ffi::TldlWhisper;
 
-// F10 : archives des backends GPU (whisper.cpp), liées seulement si la
-// build les a compilées (variable `TLDL_GPU` — cf. build.rs). Le registre
-// du `ggml` ci-contre les référence (`GGML_USE_*`) : l'archive doit suivre
-// `ggml`/`ggml-base` dans l'ordre de lien, d'où *après* `ffi`. Un `#[link]`
-// posé sur un *module* est ignoré par rustc (warning `unused_attributes`)
-// — il ne s'applique qu'aux blocs `extern`, d'où les blocs vides ici.
+// F10: GPU backend archives (whisper.cpp), linked only if the build compiled
+// them in (`TLDL_GPU` variable — see build.rs). The `ggml` registry here
+// references them (`GGML_USE_*`): the archive must follow `ggml`/`ggml-base`
+// in link order, hence *after* `ffi`. A `#[link]` on a *module* is ignored
+// by rustc (`unused_attributes` warning) — it only applies to `extern`
+// blocks, hence the empty blocks here.
 #[cfg(tldl_gpu_cuda)]
 #[link(name = "ggml-cuda", kind = "static")]
 extern "C" {}
-// Import libs CUDA (cudart / cublas / pilote `cuda`) : référencés par les
-// objets de `ggml-cuda`. Le dossier `lib` du toolkit est posé par build.rs
-// (`rustc-link-search`) ; sur GNU, `-lcudart`/`-lcublas`/`-lcuda` trouvent
-// les `libcudart.so`/`libcublas.so`/`libcuda.so` du même dossier.
-#[cfg(tldl_gpu_cuda)]
+// CUDA import libs (cudart / cublas): referenced by the objects of
+// `ggml-cuda`. The toolkit's `lib` folder is placed by build.rs
+// (`rustc-link-search`). The `kind` is OS-dependent: on *Windows* the
+// toolkit ships the *import* libs (`cudart.lib`/`cublas.lib` in
+// `lib/x64`) — a `static` link finds them; on *GNU* it ships the *shared*
+// libs (`libcudart.so`/`libcublas.so` in `lib64`) — a `dylib` link emits
+// `-lcudart`/`-lcublas`, which find the `.so` (a `static` link would look
+// for the absent `libcudart.a`/`libcublas.a`). No `cuda` (driver) link:
+// `GGML_CUDA_NO_VMM=ON` (build.rs) keeps `ggml-cuda` off the CUDA driver
+// API — a hard import of the driver would break load on GPU-less machines
+// (C3); the driver is dlopen'd by cublas/cudart at first use.
+// `cublasLt` is NOT linked: `ggml-cuda` references only `cublas` symbols
+// (`cublasGemmEx`/`cublasSgemm`/…); `libcublas.so`/`cublas64_12.dll`
+// carries a load-time dep on `cublasLt`, which the installers satisfy by
+// bundling `libcublasLt.so.12`/`cublasLt64_12.dll` (the staging step).
+#[cfg(all(tldl_gpu_cuda, target_os = "windows"))]
 #[link(name = "cudart", kind = "static")]
 extern "C" {}
-#[cfg(tldl_gpu_cuda)]
+#[cfg(all(tldl_gpu_cuda, target_os = "windows"))]
 #[link(name = "cublas", kind = "static")]
 extern "C" {}
-#[cfg(tldl_gpu_cuda)]
-#[link(name = "cuda", kind = "static")]
+#[cfg(all(tldl_gpu_cuda, not(target_os = "windows")))]
+#[link(name = "cudart", kind = "dylib")]
+extern "C" {}
+#[cfg(all(tldl_gpu_cuda, not(target_os = "windows")))]
+#[link(name = "cublas", kind = "dylib")]
 extern "C" {}
 #[cfg(tldl_gpu_vulkan)]
 #[link(name = "ggml-vulkan", kind = "static")]
 extern "C" {}
+// Vulkan *loader*: the `ggml-vulkan` archive references the `vk*`
+// API; the *static* archive propagates none of it, and the build
+// script's `dylib=vulkan` does not reach *every* link line (only
+// in-source `#[link]` is guaranteed — cf. the Metal `#[link]`s below).
+// The name is OS-dependent (cf. `cudart`/`cublas` above): the SDK
+// ships the *import* lib as `vulkan-1.lib` (the loader's DLL is
+// `vulkan-1.dll`) — MSVC `dylib` + `vulkan-1` resolves `vulkan-1.lib`;
+// on GNU it is `libvulkan.so` via `-lvulkan`. The `tldl-llm` binary
+// carries its own copy (cf. `src/tldl_llm_bin.rs`).
+#[cfg(all(tldl_gpu_vulkan, target_os = "windows"))]
+#[link(name = "vulkan-1", kind = "dylib")]
+extern "C" {}
+#[cfg(all(tldl_gpu_vulkan, not(target_os = "windows")))]
+#[link(name = "vulkan", kind = "dylib")]
+extern "C" {}
 #[cfg(tldl_gpu_metal)]
 #[link(name = "ggml-metal", kind = "static")]
 extern "C" {}
+// Metal + ObjC runtime: `ggml-metal`'s `.m` objects reference the
+// Metal/MetalKit/Foundation frameworks (`_MTLCopyAllDevices`,
+// `MTLCreateSystemDefaultDevice`, …) AND the ObjC runtime
+// (`_objc_retain`/`_objc_msgSend`/…) — clang does not auto-link `libobjc`
+// outside Xcode, and the *static* archive propagates none of it. Carried
+// HERE, *after* `ggml-metal` (link order: the archive, then its dylib deps)
+// — the working in-source pattern (cf. `cudart`/`cublas` above); the build
+// script's `framework=`/`dylib=objc` are a double measure. Default `dylib`
+// kind → `-lobjc` → `libobjc.A.dylib` (macOS-shipped).
+#[cfg(tldl_gpu_metal)]
+#[link(name = "objc")]
+extern "C" {}
+#[cfg(tldl_gpu_metal)]
+#[link(name = "Foundation", kind = "framework")]
+extern "C" {}
+#[cfg(tldl_gpu_metal)]
+#[link(name = "Metal", kind = "framework")]
+extern "C" {}
+#[cfg(tldl_gpu_metal)]
+#[link(name = "MetalKit", kind = "framework")]
+extern "C" {}
 
-/// Moteur whisper (poignée RAII ; le C++ est libéré au drop).
+/// Whisper engine (RAII handle; the C++ is freed on drop).
 struct Engine {
     ptr: *const TldlWhisper,
 }
 
 impl Engine {
     fn load(model: &Path, use_gpu: bool) -> Result<Self, String> {
-        // Chemin null-terminé : le C s'attend à une `char*`, pas à un slice.
+        // Nul-terminated path: the C side expects a `char*`, not a slice.
         let cpath = std::ffi::CString::new(model.to_string_lossy().into_owned())
             .map_err(|e| format!("chemin du modèle invalide : {e}"))?;
         let ptr = unsafe {
@@ -144,15 +202,15 @@ impl Engine {
         }
     }
 
-    /// Lancer la transcription (bloquant — à appeler sur un thread dédié).
+    /// Runs the transcription (blocking — call on a dedicated thread).
     fn transcribe(&self, samples: &[i16], language: &str) -> Result<(), String> {
-        // whisper_full() compte les échantillons en int32 : ~41 h à 16 kHz.
+        // whisper_full() counts samples in int32: ~41 h at 16 kHz.
         if samples.len() > i32::MAX as usize {
             return Err("audio trop longue pour une passe unique (> 41 h) — \
                          le morcellement est post-MVP"
                 .into());
         }
-        // Langue null-terminée (le C s'attend à une `char*`).
+        // Nul-terminated language (the C side expects a `char*`).
         let clang = std::ffi::CString::new(language.to_string())
             .map_err(|e| format!("langue invalide : {e}"))?;
         let code = unsafe {
@@ -170,7 +228,7 @@ impl Engine {
         }
     }
 
-    /// Segments + langue + texte intégral, une fois `transcribe` terminé.
+    /// Segments + language + full text, once `transcribe` is done.
     fn segments(&self) -> Result<(Vec<Segment>, String, String), String> {
         let n = unsafe { ffi::tldl_whisper_n_segments(self.ptr) };
         if n < 0 {
@@ -210,6 +268,7 @@ impl Engine {
                 start: t0 as f64 / 100.0,
                 end: t1 as f64 / 100.0,
                 text,
+                speaker: None,
             });
         }
 
@@ -236,11 +295,11 @@ impl Drop for Engine {
     }
 }
 
-/// Transcrit un WAV PCM s16 16 kHz mono.
+/// Transcribes a WAV PCM s16 16 kHz mono.
 ///
-/// `progress` est appelé périodiquement avec (position, durée) en secondes ;
-/// la transcription elle-même tourne sur un thread dédié (whisper_full est
-/// bloquant), la progression est lue via la variable globale du shim.
+/// `progress` is called periodically with (position, duration) in seconds;
+/// the transcription itself runs on a dedicated thread (whisper_full is
+/// blocking), progress is read via the shim's global variable.
 pub fn transcribe(
     wav: &Path,
     cfg: &AsrConfig,
@@ -251,7 +310,7 @@ pub fn transcribe(
     if !model_path.exists() {
         return Err(format!(
             "modèle ASR introuvable : {} — déposez le fichier .bin dans \
-             models/ (F11)",
+             models/",
             model_path.display()
         ));
     }
@@ -291,7 +350,7 @@ pub fn transcribe(
     }
 }
 
-/// Chargement du modèle + transcription + lecture des segments.
+/// Model load + transcription + reading the segments.
 fn run(
     model: &Path,
     samples: Vec<i16>,
@@ -308,9 +367,10 @@ fn run(
     })
 }
 
-/// Lit un fichier WAV RIFF : retourne (échantillons s16 LE, fréquence Hz).
-/// Contrainte : PCM 16-bit mono (sinon erreur).
-fn read_wav(path: &Path) -> Result<(Vec<i16>, u32), String> {
+/// Reads a RIFF WAV file: returns (s16 LE samples, Hz rate).
+/// Constraint: PCM 16-bit mono (otherwise error). Public: the pipeline
+/// re-reads the WAV for diarization (F9), on the same samples.
+pub fn read_wav(path: &Path) -> Result<(Vec<i16>, u32), String> {
     let b = std::fs::read(path).map_err(|e| e.to_string())?;
     if b.len() < 44 || &b[0..4] != b"RIFF" || &b[8..12] != b"WAVE" {
         return Err("fichier non WAV (en-tête RIFF/WAVE manquant)".into());
@@ -328,9 +388,9 @@ fn read_wav(path: &Path) -> Result<(Vec<i16>, u32), String> {
         let body = &b[pos..(pos + csz).min(b.len())];
         pos += csz;
         if cid == b"fmt " {
-            // Chunk fmt PCM : 16 o minima (wFormatTag, nChannels,
+            // PCM fmt chunk: 16 bytes minimum (wFormatTag, nChannels,
             // dwSamplesPerSec, dwAvgBytesPerSec, wBlockAlign,
-            // wBitsPerSample). Le lecteur s'arrête à l'index 15 (bits).
+            // wBitsPerSample). The reader stops at index 15 (bits).
             if body.len() < 16 {
                 return Err("chunk fmt tronqué".into());
             }
