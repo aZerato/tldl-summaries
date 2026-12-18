@@ -294,11 +294,14 @@ of the *runtime* GPU libs, which the installers bundle (below): the
 "Stage GPU runtime libs" step (Windows) copies `cublas`/`cublasLt`/
 `cudart` + the `vulkan` loader **out of these exact installs** into a
 staged dir — zero drift between what the binary links and what it
-loads. The Windows loader (`vulkan-1.dll`) lives in the SDK's `bin\`
-(NOT `lib\`, which holds the `vulkan.lib` *import* lib — a different
-file), so the step locates it by RECURSIVE search under `VULKAN_SDK`;
-a miss dumps every `*.dll` of the tree so a layout change is a
-one-line fix.
+loads. The Windows loader (`vulkan-1.dll`) is NOT part of the SDK
+dev install (`lib\` holds the `vulkan-1.lib` *import* lib — a
+different file): the SDK install also runs the Vulkan *runtime*,
+which drops `vulkan-1.dll` into `C:\Windows\System32` — the step
+looks there FIRST, else RECURSIVE-searches under `VULKAN_SDK` (a
+layout may nest it), else a `VulkanRT` tree; a miss dumps both
+`System32\vulkan-*.dll` and the SDK tree `*.dll` so a layout change
+is a one-line fix.
 
 **Runtime GPU libs — bundled in the installers.** The GPU binaries
 *hard-import* `cublas64_12`/`cublasLt64_12`/`cudart64_12` (+ `vulkan-1`)
@@ -336,8 +339,13 @@ Per-OS mechanism (all wired in `tauri.conf.json` + the two files under
   **linuxdeploy** (run by the Tauri bundler) resolves the hard
   DT_NEEDED libs and bundles them into the image's `lib/` (+ RUNPATH
   patch) — exactly the libs from the CI installs. A post-Bundle
-  "Verify AppImage" step extracts the image and requires the 4 `.so`s
-  to be present (catches a silent "linuxdeploy did not bundle").
+  "Verify AppImage" step extracts the image (from a CLEAN TEMP CWD)
+  and requires the 4 `.so`s to be present (catches a silent
+  "linuxdeploy did not bundle"). The embedded runtime (AppImage/
+  type2-runtime, embedded by appimagetool) HARDCODES the extraction
+  target to `squashfs-root/` in the process CWD — no env/flag pins it
+  (`APPIMAGE_EXTRACT_DIR` is ignored by the runtime; the 2nd
+  positional arg is a file PATTERN, not a dir).
 - **macOS DMG** — nothing to bundle: Metal is system frameworks.
 
 **Why the two Windows files are CI-written (no env, no guard).** There is

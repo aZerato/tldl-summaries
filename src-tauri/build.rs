@@ -328,19 +328,24 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=MetalKit");
         println!("cargo:rustc-link-lib=dylib=objc");
     }
-    // F10: the Vulkan *loader* (`libvulkan.so` / the `vulkan-1.dll`
-    // import): the `ggml-vulkan` archives reference the `vk*` API;
-    // their CMake links `Vulkan::Vulkan` PRIVATE — that propagates to
-    // no one for a static archive, so the final link carries it. The
-    // SDK `lib` folders (where `libvulkan.so` / `vulkan.lib` live) are
-    // placed from `VULKAN_SDK` — the same env the vendored ggml CMake
-    // reads for configure.
+    // F10: the Vulkan *loader* (`libvulkan.so` / the `vulkan-1.lib`
+    // import lib for `vulkan-1.dll`): the `ggml-vulkan` archives
+    // reference the `vk*` API; their CMake links `Vulkan::Vulkan`
+    // PRIVATE — that propagates to no one for a static archive, so
+    // the final link carries it. The SDK `lib` folders (where
+    // `libvulkan.so` / `vulkan-1.lib` live) are placed from
+    // `VULKAN_SDK` — the same env the vendored ggml CMake reads for
+    // configure. The link NAME is OS-dependent (double measure with
+    // the in-source `#[link]`, cf. `src/asr/mod.rs`): the Windows
+    // SDK ships the import lib as `vulkan-1.lib` (MSVC `dylib`
+    // resolves `vulkan-1.lib`), GNU as `libvulkan.so` (`-lvulkan`).
     if gpu.vulkan() {
         if let Ok(sdk) = env::var("VULKAN_SDK") {
             // Linux: the loader is NESTED at `<SDK>/lib/VulkanLoader/lib/`
-            // (probe of the 1.4.363.0 tarball); Windows: `vulkan-1.dll` at
-            // the top `lib`. Probe the nested path first, then the plain
-            // `lib`/`lib64`/`lib/x64` (other SDK layouts / the Windows tree).
+            // (probe of the 1.4.363.0 tarball); Windows: `vulkan-1.lib`
+            // at the top `lib`. Probe the nested path first, then the
+            // plain `lib`/`lib64`/`lib/x64` (other SDK layouts / the
+            // Windows tree).
             for sub in ["lib/VulkanLoader/lib", "lib", "lib/x64", "lib64"] {
                 let d = Path::new(&sdk).join(sub);
                 if d.exists() {
@@ -348,7 +353,8 @@ fn main() {
                 }
             }
         }
-        println!("cargo:rustc-link-lib=dylib=vulkan");
+        let name = if cfg!(target_os = "windows") { "vulkan-1" } else { "vulkan" };
+        println!("cargo:rustc-link-lib=dylib={name}");
     }
 
     // LLM chain: shim → llama → ggml (llama.cpp) — linked by `#[link]` in

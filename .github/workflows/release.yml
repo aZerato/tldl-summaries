@@ -670,7 +670,7 @@ jobs:
           }
           # The Vulkan *loader* (`vulkan-1.dll`) is NOT part of the SDK install
           # (the 289 MB `vulkansdk-...exe` lays the dev tools + `VkLayer_*` in
-          # `Bin\` and the `vulkan.lib` *import* lib in `Lib\`, but NOT the
+          # `Bin\` and the `vulkan-1.lib` *import* lib in `Lib\`, but NOT the
           # loader). The loader ships in the SEPARATE Vulkan *runtime* — which
           # the SDK install also runs, dropping `vulkan-1.dll` into
           # `C:\Windows\System32` (the OS system dir, the same location the GPU
@@ -818,22 +818,29 @@ jobs:
         run: |
           set -euo pipefail
           img=$(ls src-tauri/target/release/bundle/appimage/*.AppImage)
+          img=$(realpath "$img")
           # `--appimage-extract` unpacks the payload WITHOUT FUSE (headless-
-          # safe) and LEAVES the dir. No `APPIMAGE_EXTRACT_AND_RUN` here: that
-          # mode extracts, RUNS the app, and removes the dir on exit — leaving
-          # nothing to inspect (the prior failure: the `.extracted` dir was
-          # gone by the time we looked). Pin the location via
-          # `APPIMAGE_EXTRACT_DIR` so it is deterministic (the runtime default
-          # `<$0>.extracted` depends on how the invocation path resolves).
+          # safe) and LEAVES the dir. The EMBEDDED runtime (AppImage/
+          # type2-runtime, embedded by appimagetool) HARDCODES the extraction
+          # prefix to `squashfs-root/` RELATIVE TO ITS CWD (`runtime.c`:
+          # `extract_appimage(..., "squashfs-root/", ...)`); there is NO
+          # env/flag to pin the target — `APPIMAGE_EXTRACT_DIR` is ignored
+          # by the runtime, and the 2nd positional arg is a file PATTERN,
+          # not a dir. So run the extraction FROM a clean temp CWD and
+          # inspect `squashfs-root` there (the prior failure: the extraction
+          # landed in the step's CWD — the repo root — while we looked in
+          # `$exdir` / `<img>.extracted`). No `APPIMAGE_EXTRACT_AND_RUN`
+          # either: that mode extracts to a TEMP dir, RUNS the app, and
+          # REMOVES the dir on exit — leaving nothing to inspect.
           exdir=$(mktemp -d)
-          APPIMAGE_EXTRACT_DIR="$exdir" "$img" --appimage-extract
-          # Accept the pinned dir, else the runtime default <img>.extracted.
-          [ -n "$(ls -A "$exdir" 2>/dev/null)" ] || exdir="${img}.extracted"
-          if [ ! -d "$exdir" ]; then
-            echo "extraction produced no dir — the self-extract failed:"
-            ls -la "$(dirname "$img")"
+          cd "$exdir"
+          "$img" --appimage-extract
+          if [ ! -d squashfs-root ]; then
+            echo "extraction produced no squashfs-root in $exdir — the self-extract failed:"
+            ls -la "$exdir"
             exit 1
           fi
+          exdir="$exdir/squashfs-root"
           for n in libcublas.so.12 libcublasLt.so.12 libcudart.so.12 libvulkan.so.1; do
             if ! find "$exdir" -name "$n" | grep -q .; then
               echo "$n absent from the AppImage"

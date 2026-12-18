@@ -357,7 +357,10 @@ C/C++ toolchain (the engines are vendored and compiled locally).
    them with the staged dir baked in, sourced from the CI's own
    CUDA 12.8.0 / Vulkan SDK installs) and linuxdeploy auto-bundling in
    the AppImage - ci.md "GPU backends (F10)". The `cudart`/`cublas` `#[link]`s are OS-`kind`-dependent — `static` on Windows (the import libs `cudart.lib`/`cublas.lib` in `lib/x64`), `dylib` on GNU (`-lcudart`/`-lcublas` → the shared `libcudart.so`/`libcublas.so` in `lib64`; a `static` link would look for the absent `libcudart.a`/`libcublas.a`); `cublasLt` is not linked (no `cublasLt` symbols in `ggml-cuda` — `libcublas` carries the load-time dep, which the installers bundle). `vulkan` links the Vulkan
-   **loader** (`vulkan`) and
+   **loader** — name OS-dependent (cf. the CUDA `#[link]`s above):
+   the Windows SDK ships the *import* lib as `vulkan-1.lib` (the
+   loader's DLL is `vulkan-1.dll`), so MSVC links `vulkan-1`; GNU
+   links `vulkan` (`-lvulkan` → `libvulkan.so`) — and
   `metal` (macOS only) links the `Foundation`/`Metal`/`MetalKit`
   frameworks **and** the ObjC runtime (`libobjc`) — carried
   **in-source** (`#[link]` in `src/asr/mod.rs` +

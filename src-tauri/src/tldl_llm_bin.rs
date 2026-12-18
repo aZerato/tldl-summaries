@@ -68,13 +68,18 @@ extern "C" {}
 #[cfg(tldl_gpu_vulkan)]
 #[link(name = "tldl_ggml-vulkan", kind = "static")]
 extern "C" {}
-// Vulkan *loader* (`libvulkan.so` / `vulkan-1.dll`): the `tldl_ggml-vulkan`
-// archive references the `vk*` API; the *static* archive propagates none
-// of it, and the build script's `dylib=vulkan` does not reach *this*
-// binary's link line (only in-source `#[link]` does — cf. the Metal
-// `#[link]`s below). `dylib` (OS-independent): `-lvulkan` finds
-// `libvulkan.so` (GNU) / `vulkan.lib` (the Windows import lib).
-#[cfg(tldl_gpu_vulkan)]
+// Vulkan *loader*: the `tldl_ggml-vulkan` archive references the
+// `vk*` API; the *static* archive propagates none of it, and the
+// build script's `dylib=vulkan` does not reach *this* binary's link
+// line (only in-source `#[link]` does — cf. the Metal `#[link]`s
+// below). The name is OS-dependent (cf. `cudart`/`cublas` above):
+// the SDK ships the *import* lib as `vulkan-1.lib` (the loader's
+// DLL is `vulkan-1.dll`) — MSVC `dylib` + `vulkan-1` resolves
+// `vulkan-1.lib`; on GNU it is `libvulkan.so` via `-lvulkan`.
+#[cfg(all(tldl_gpu_vulkan, target_os = "windows"))]
+#[link(name = "vulkan-1", kind = "dylib")]
+extern "C" {}
+#[cfg(all(tldl_gpu_vulkan, not(target_os = "windows")))]
 #[link(name = "vulkan", kind = "dylib")]
 extern "C" {}
 #[cfg(tldl_gpu_metal)]
