@@ -112,30 +112,34 @@ targets, so by default the bundler would ship them too. They are
   `INCLUDE`/`LIB`,
   resolves the **MSVC bin dir** (`vswhere -find '…MSVC\*\bin\
   HostX64\x64'`, falling back to the dev-shell's `cl` on PATH — that
-  `-find` returns nothing on bleeding-edge images), **validates both
-  `cl.exe` and `nmake.exe` are present** (hard-fails with a clear
-  message otherwise), and persists the **full `cl.exe` path** as
-  `TLDL_CL` + **exactly two dirs on `PATH`** — the **x64 MSVC bin**
-  (`cl`/`nmake`) and the **x64 Windows Kits/SDK bin** (`rc`/`mt`). CMake's
-  NMake generator resolves `cl`/`nmake`/`rc`/`mt` *by name*, so all four
-  must be on the build step's `PATH`: persisting the dev-shell's *whole*
-  added PATH would also drag in the **X86 MSVC bin**, whose x86
-  `cl`/`nmake` NMake would pick up → the C++ engines built as **x86**
-  `.lib` → `LNK4272` ("library machine type 'x86' conflicts with target
-  machine type 'x64'") against the x64 Rust target. (And persisting only
-  the MSVC bin left the SDK `rc`/`mt` missing → the "working compiler"
-  ABI test failed:
-  `rc` "The system cannot find the file specified", `link.exe` return
-  `0xffffff`). `build.rs` pins that full path
-  (`-DCMAKE_C/CXX_COMPILER=$TLDL_CL`) **and** the **NMake** generator,
-  so CMake uses the MSVC toolset end-to-end and emits MSVC `*.lib`
-  archives. A bare `cl` can resolve to a preinstalled *non-MSVC*
-  compiler (which made CMake emit a **GNU** `libllama.a` the MSVC
-  linker cannot read — LNK1143 "no symbol for COMDAT section"); the
-  full path + NMake removes that ambiguity. A diagnostic prints the
-  resolved `llama` archive (path + size); a CMake failure logs the
-  configure stdout. Mirrors the local `dev-gpu.ps1` / `cargo-env.ps1`
-  setup.
+  `-find` returns nothing on bleeding-edge images), **validates
+  `cl.exe` is present** (hard-fails with a clear message otherwise), and
+  persists the **full `cl.exe` path** as `TLDL_CL` + **the dirs the
+  build needs on `PATH`** — the **x64 MSVC bin** (`cl`), the **x64
+  Windows Kits/SDK bin** (`rc`/`mt`), and the **Ninja** dir (the C++
+  generator — located explicitly, since the image ships it via Chocolatey
+  and a default-`PATH` drift must not break `-G Ninja`). CMake resolves
+  `cl`/`rc`/`mt` *by name* (Ninja via `PATH`), so all must be on the
+  build step's `PATH`: persisting the dev-shell's *whole* added PATH
+  would also drag in the **X86 MSVC bin**, whose x86 `cl` would be
+  picked up → the C++ engines built as **x86** `.lib` → `LNK4272`
+  ("library machine type 'x86' conflicts with target machine type
+  'x64'") against the x64 Rust target. (And persisting only the MSVC bin
+  left the SDK `rc`/`mt` missing → the "working compiler" ABI test
+  failed: `rc` "The system cannot find the file specified", `link.exe`
+  return `0xffffff`). `build.rs` pins that full path
+  (`-DCMAKE_C/CXX_COMPILER=$TLDL_CL`) **and the Ninja generator** (NOT
+  NMake — the NMake generator crashed `U1077 … 0x2` in the
+  `vulkan-shaders-gen` ExternalProject subbuild, the same MSVC/nmake
+  instability that pinned `windows-2022`; Ninja is stable + parallel,
+  and is what the GNU path already uses), so CMake uses the MSVC
+  toolset end-to-end and emits MSVC `*.lib` archives. A bare `cl` can
+  resolve to a preinstalled *non-MSVC* compiler (which made CMake emit a
+  **GNU** `libllama.a` the MSVC linker cannot read — LNK1143 "no symbol
+  for COMDAT section"); the full path + Ninja removes that ambiguity. A
+  diagnostic prints the resolved `llama` archive (path + size); a CMake
+  failure logs the configure stdout. Mirrors the local `dev-gpu.ps1` /
+  `cargo-env.ps1` setup.
 - **Linux** installs the webview deps (`libwebkit2gtk-4.1-dev`,
   `libappindicator3-dev`, `librsvg2-dev`, `patchelf`, `xdg-utils`)
   needed by the Tauri Linux webview, plus `build-essential` (gcc/cc) +
@@ -191,6 +195,29 @@ targets, so by default the bundler would ship them too. They are
   (`MACOSX_DEPLOYMENT_TARGET=11.0`) drives *bare-cargo* rustc — inert in CI
   now that the `tldl-llm` pre-stage is gone (it still drives a local
   `cargo build`). The arm64 build runs on 11.0+ only.
+
+## Build caching (`target/`)
+
+The build is heavy (the ~500 Rust dep crates **and** the two CMake C++
+engines — whisper.cpp + llama.cpp ggml, incl. the nvcc CUDA objects and
+the Vulkan shader-gen). A cold full build is ~3–4 h, which is
+unacceptable for a "push each round" gate. So the job caches
+`src-tauri/target` with `actions/cache` **immediately before** the
+`Bundle (tauri build)` step. `target/` holds *both* the Rust dep
+artifacts *and* build.rs' CMake build dir + the engine archives under
+`out/`, so a repeat push (no code change) restores a warm tree and is a
+fast **incremental** build (CMake/Ninja is a no-op on unchanged
+inputs) instead of a full one.
+
+- **Key** — `target-v1-<triple>-<gpu>-<TLDL_CUDA_ARCHS>-<hash
+  (`Cargo.lock` + `build.rs`)>-<WHISPER_SHA>-<LLAMA_SHA>`: a fresh key
+  on any change to the dep set, `build.rs`, the vendor SHAs, the GPU
+  set, or the CUDA archs (so a vendor bump / arch change / build.rs
+  edit forces a correct rebuild).
+- **`restore-keys`** — falls back to the same `triple+gpu` prefix, so the
+  Rust deps are reused even when the C++ must rebuild.
+- **`continue-on-error`** — a `target/` over the ~10 GB cache cap
+  degrades gracefully to *no* cache rather than breaking the build.
 
 ## GPU backends (F10)
 
@@ -248,10 +275,14 @@ falls back to CPU, so one binary serves GPU and GPU-less machines.
   staging step locates them by recursive search, not a fixed path). `CUDA_PATH` + `VULKAN_SDK`
   are persisted for the Bundle
   step; `glslc`/`nvcc` are put on that step's `PATH`.
-- **`TLDL_CUDA_ARCHS=75;80;86;89;90`** — a lean modern-NVIDIA set:
-  no `native`/Blackwell probing (a GPU-less runner would else do a
-  long nvcc pass). Plain archs (no `-real`/`-virtual` suffix):
-  SASS+PTX each, CMake-3.22-compatible.
+- **`TLDL_CUDA_ARCHS=75;86;89`** — SASS native on the common consumer +
+  datacenter cards (Turing 75, Ampere 86, Ada 89); the *rest*
+  (Hopper 90, Blackwell 120/121) is covered by PTX forward-compat (JIT
+  on first run, then cached) — zero functional loss. The nvcc pass
+  (2 ggml-cuda backends, per arch) is cut ~40% vs the former
+  `75;80;86;89;90`. Plain archs (no `-real`/`-virtual` suffix:
+  SASS+PTX each, CMake-3.22-compatible), no `native`/Blackwell probing
+  on a GPU-less runner.
 - **macOS `metal`** needs no extra toolchain (system `clang++`).
 
 These are **build-time** toolchains — but they are also the **source**

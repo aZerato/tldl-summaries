@@ -469,11 +469,17 @@ fn build_llama(
         // `cl.exe` via `TLDL_CL` (a bare `cl` on the runner can resolve to
         // a preinstalled non-MSVC compiler, which made CMake emit a GNU
         // `libllama.a` the MSVC linker cannot read — LNK1143 "no symbol
-        // for COMDAT section") + the NMake generator (MSVC's native;
-        // archives to `*.lib`, not `lib*.a`).
+        // for COMDAT section"). The generator is **Ninja**, not NMake: the
+        // NMake generator crashed on the runner (`U1077 … 0x2`) in the
+        // `vulkan-shaders-gen` ExternalProject subbuild — the same MSVC/
+        // nmake instability that pinned `windows-2022`; Ninja is stable +
+        // parallel (and is what the GNU path below already uses). The
+        // *compiler* is still `cl`, so the archives stay MSVC `*.lib` (not
+        // `lib*.a`); only the driver changes. `ninja` ships on the
+        // `windows-2022` image.
         let cl = env::var("TLDL_CL").unwrap_or_else(|_| String::from("cl"));
         args.push(String::from("-G"));
-        args.push(String::from("NMake Makefiles"));
+        args.push(String::from("Ninja"));
         args.push(format!("-DCMAKE_C_COMPILER={}", cl));
         args.push(format!("-DCMAKE_CXX_COMPILER={}", cl));
     }
@@ -808,12 +814,14 @@ fn build_whisper(
     // every unlinked backend OFF (sticky cache included).
     if *tc == Toolchain::Msvc {
         // Force the MSVC toolset end-to-end (cf. `build_llama`): full
-        // path to MSVC `cl.exe` via `TLDL_CL` + NMake generator, so the
+        // path to MSVC `cl.exe` via `TLDL_CL` + the **Ninja** generator
+        // (NOT NMake — it crashed `U1077 … 0x2` in the `vulkan-shaders-
+        // gen` subbuild on this runner; see `build_llama`), so the
         // archives come out as MSVC `*.lib` (a GNU `lib*.a` breaks the
-        // MSVC link — LNK1143).
+        // MSVC link — LNK1143). `ninja` ships on the `windows-2022` image.
         let cl = env::var("TLDL_CL").unwrap_or_else(|_| String::from("cl"));
         args.push(String::from("-G"));
-        args.push(String::from("NMake Makefiles"));
+        args.push(String::from("Ninja"));
         args.push(format!("-DCMAKE_C_COMPILER={}", cl));
         args.push(format!("-DCMAKE_CXX_COMPILER={}", cl));
     }

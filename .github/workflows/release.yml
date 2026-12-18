@@ -31,6 +31,14 @@ env:
   # locally) together when upgrading whisper.cpp / llama.cpp. See docs/ci.md.
   WHISPER_SHA: 5922450fbce1ed9d1648babd0d5ac4520055b436
   LLAMA_SHA: 434ddbbc0e30522e897670681e503b797c12b7c1
+  # CUDA archs, read by build.rs when TLDL_GPU=cuda (Windows + Linux). Kept
+  # as a workflow env (NOT a step GITHUB_ENV) so the `target/` cache key can
+  # reference it via the `env:` context — a GITHUB_ENV var is invisible to
+  # `${{ env.* }}`. `75;86;89`: SASS native on the common consumer + datacenter
+  # cards (Turing 75, Ampere 86, Ada 89); the rest (Hopper 90, Blackwell) via
+  # PTX forward-compat (JIT first run, then cached) — zero functional loss,
+  # nvcc pass cut ~40% vs the former `75;80;86;89;90`.
+  TLDL_CUDA_ARCHS: "75;86;89"
   # macOS deployment target. The C++ engines need `std::filesystem` (10.15+),
   # but Tauri's CLI forces `10.13` (it overrides this env for its own
   # `tauri build`, leaking into the build script), so build.rs pins the CMake
@@ -118,11 +126,12 @@ jobs:
           # Apple-Silicon target for the macOS runners (host arch). Empty on win/linux.
           targets: ${{ matrix.os == 'macos-latest' && 'aarch64-apple-darwin' || '' }}
 
-      # build.rs compiles C++ (whisper.cpp / llama.cpp) with CMake (default
-      # generators: NMake on Windows, Unix Makefiles elsewhere). On Windows
-      # that needs the MSVC toolchain (cl.exe + INCLUDE/LIB), which a plain
-      # runner shell does not have: enter the VS dev shell here and persist
-      # it to later steps.
+      # build.rs compiles C++ (whisper.cpp / llama.cpp) with CMake (the
+      # generator is pinned by build.rs: Ninja on Windows — NOT NMake, which
+      # crashed `U1077 … 0x2` in the `vulkan-shaders-gen` subbuild — and Unix
+      # Makefiles elsewhere). On Windows that needs the MSVC toolchain
+      # (cl.exe + INCLUDE/LIB), which a plain runner shell does not have:
+      # enter the VS dev shell here and persist it to later steps.
       - name: MSVC toolchain (Windows)
         if: matrix.os == 'windows-2022'
         shell: pwsh
@@ -132,20 +141,20 @@ jobs:
           Import-Module (Join-Path $vsPath 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll') -Force
           # Force the X64 developer shell. A bare `Enter-VsDevShell` (no -Arch)
           # entered the X86 environment by default on this image -> `cl`/`LIB`/
-          # `INCLUDE` were all x86 (`LIB=...\MSVC\14.44\lib\x86`), so CMake/NMake
+          # `INCLUDE` were all x86 (`LIB=...\MSVC\14.44\lib\x86`), so CMake
           # built the C++ engines as x86 .lib -> LNK4272 against the x64 Rust
           # target. `-Arch amd64` loads the x64 Native Tools environment: x64
           # `cl`, x64 `LIB` (`...\lib\x64`), x64 PATH. Everything downstream
-          # (the x64-cl check below, NMake, the final x64 link) then agrees.
+          # (the x64-cl check below, the final x64 link) then agrees.
           Enter-VsDevShell -VsInstallPath $vsPath -Arch amd64
           Add-Content -Path $env:GITHUB_ENV -Value "INCLUDE=$($env:INCLUDE)"
           Add-Content -Path $env:GITHUB_ENV -Value "LIB=$($env:LIB)"
           # Locate the Windows Kits/SDK x64 bin (holds `rc.exe` + `mt.exe`).
-          # CMake's NMake generator resolves `cl`/`nmake`/`rc`/`mt` BY NAME,
-          # so all four must be on the build step's PATH. We persist ONLY the
-          # x64 MSVC bin + this x64 SDK bin -- NOT the whole dev-shell PATH,
-          # which ALSO contains the X86 MSVC bin: persisting it made NMake
-          # resolve a bare `cl`/`nmake` to the x86 toolset -> the C++ engines
+          # CMake resolves `cl`/`rc`/`mt` BY NAME (Ninja via PATH), so all
+          # must be on the build step's PATH. We persist ONLY the x64 MSVC bin
+          # + this x64 SDK bin + the Ninja dir -- NOT the whole dev-shell PATH,
+          # which ALSO contains the X86 MSVC bin: persisting it made CMake
+          # resolve a bare `cl` to the x86 toolset -> the C++ engines
           # built as x86 .lib -> LNK4272 ("library machine type 'x86'
           # conflicts with target machine type 'x64'") against the x64 Rust
           # target. (And persisting only the MSVC bin left the SDK rc/mt
@@ -165,7 +174,7 @@ jobs:
           }
           # Resolve the x64 `cl.exe` BULLETPROOF. A bare `cl` on the dev-shell
           # PATH can resolve to the X86 toolset (the dev shell puts BOTH the
-          # x64 AND the x86 MSVC bins on PATH); that made CMake/NMake build the
+          # x64 AND the x86 MSVC bins on PATH); that made CMake build the
           # C++ engines as x86 .lib -> LNK4272 against the x64 Rust target. So:
           # pick the x64 cl EXPLICITLY (verify PE machine == 0x8664), never a
           # bare `cl`. `vswhere -find` first (canonical x64), else scan every
@@ -185,21 +194,37 @@ jobs:
           }
           $msvcBin = Split-Path $cl64 -Parent
           Write-Host "MSVC x64 cl: $cl64"
-          if (-not $msvcBin -or -not (Test-Path (Join-Path $msvcBin 'cl.exe')) -or -not (Test-Path (Join-Path $msvcBin 'nmake.exe'))) {
-            Write-Error "cl.exe / nmake.exe introuvables (VS $($vsPath)) — le build C++ MSVC (NMake) échouerait. Dir tenté: $($msvcBin)"
+          if (-not $msvcBin -or -not (Test-Path (Join-Path $msvcBin 'cl.exe'))) {
+            Write-Error "cl.exe introuvable (VS $($vsPath)) — le build C++ MSVC échouerait. Dir tenté: $($msvcBin)"
+            exit 1
+          }
+          # Ninja: the C++ generator (build.rs pins `-G Ninja`). The NMake
+          # generator crashed `U1077 … 0x2` in the `vulkan-shaders-gen`
+          # ExternalProject subbuild (the MSVC/nmake instability that pinned
+          # `windows-2022`); Ninja is stable + parallel (what the GNU path
+          # already uses). The `windows-2022` image ships it via Chocolatey;
+          # locate it explicitly (do NOT assume our GITHUB_PATH prepends kept
+          # the image's default PATH intact) and put its dir on the Bundle
+          # step's PATH so CMake's `-G Ninja` resolves it.
+          $ninja = (Get-Command ninja -ErrorAction SilentlyContinue).Source
+          if (-not $ninja) { $ninja = 'C:\ProgramData\Chocolatey\bin\ninja.exe' }
+          if (-not (Test-Path $ninja)) {
+            Write-Error "ninja introuvable — requis pour le build C++ MSVC (Ninja, cf. build.rs)."
             exit 1
           }
           # Full path to MSVC cl.exe: build.rs pins it as CMAKE_C/CXX_COMPILER
           # (a bare `cl` can resolve to a preinstalled non-MSVC compiler ->
           # GNU `libllama.a` -> LNK1143). The bin dir goes on PATH so both
-          # `find_toolchain` and CMake's NMake generator see cl + nmake.
+          # `find_toolchain` and CMake see cl (+ rc/mt from $sdkBin above);
+          # the Ninja dir too (see above).
           Add-Content -Path $env:GITHUB_ENV -Value "TLDL_CL=$(Join-Path $msvcBin 'cl.exe')"
           Add-Content -Path $env:GITHUB_PATH -Value $msvcBin
           Add-Content -Path $env:GITHUB_PATH -Value $sdkBin
+          Add-Content -Path $env:GITHUB_PATH -Value (Split-Path $ninja -Parent)
 
-      # CMake uses its default generators (NMake / Unix Makefiles) — as
-      # locally. No Ninja here (only the MinGW target uses one, and it
-      # ships its own).
+      # build.rs pins the CMake generator (Ninja on Windows — NOT NMake,
+      # which crashed `U1077 … 0x2` in the `vulkan-shaders-gen` subbuild —
+      # and Unix Makefiles elsewhere), so no generator is chosen here.
       # `build-essential` (gcc/cc) + `cmake` are installed explicitly: the
       # build script compiles the C++ engines and must not rely on the
       # image's preinstalled toolchain (see docs/ci.md).
@@ -493,14 +518,13 @@ jobs:
           done
           /usr/local/cuda/bin/nvcc --version | head -1
           echo "CUDA runtime libs OK: libcublas/Lt/cudart present in /usr/local/cuda/lib64"
-          # Persist for the Bundle step (build.rs reads VULKAN_SDK / CUDA_PATH /
-          # TLDL_CUDA_ARCHS; glslc + nvcc must be on the Bundle step's PATH).
-          # Plain CUDA archs (no `-real`/`-virtual` suffix): SASS+PTX each,
-          # CMake-3.22-compatible (the suffixes need CMake 3.23+), no `native`
-          # probing on this GPU-less runner.
+          # Persist VULKAN_SDK / CUDA_PATH for the Bundle step (build.rs reads
+          # them; glslc + nvcc must be on the Bundle step's PATH).
+          # TLDL_CUDA_ARCHS is a workflow `env:` (see top) so the `target/`
+          # cache key can reference it via the `env:` context — it is NOT
+          # persisted here (a GITHUB_ENV var is invisible to `${{ env.* }}`).
           echo "VULKAN_SDK=$SDK" >> "$GITHUB_ENV"
           echo "CUDA_PATH=/usr/local/cuda" >> "$GITHUB_ENV"
-          echo "TLDL_CUDA_ARCHS=75;80;86;89;90" >> "$GITHUB_ENV"
           echo "$SDK/bin" >> "$GITHUB_PATH"
           echo "/usr/local/cuda/bin" >> "$GITHUB_PATH"
 
@@ -562,8 +586,8 @@ jobs:
           # would make the installer fail.
           sub-packages: '["nvcc", "cudart", "cublas", "cublas_dev", "thrust"]'
 
-      # Verify the toolkit landed + persist TLDL_CUDA_ARCHS for the Bundle step.
-      - name: Verify CUDA toolkit + persist env (Windows)
+      # Verify the toolkit landed.
+      - name: Verify CUDA toolkit (Windows)
         if: matrix.os == 'windows-2022' && matrix.gpu != ''
         shell: pwsh
         run: |
@@ -580,11 +604,10 @@ jobs:
             Get-ChildItem -Path $cudaPath -Recurse -ErrorAction SilentlyContinue | ForEach-Object { Write-Output $_.FullName } | Select-Object -First 200
             throw "CUDA 12.8.0 toolkit non installé (nvcc introuvable) — sub-packages incomplet ?"
           }
-          # Persist TLDL_CUDA_ARCHS for the Bundle step (build.rs reads it when
-          # TLDL_GPU=cuda). Plain CUDA archs (no `-real`/`-virtual` suffix):
-          # SASS+PTX each, CMake-3.22-compatible (the suffixes need CMake 3.23+),
-          # no `native` probing on this GPU-less runner.
-          Add-Content -Path $env:GITHUB_ENV -Value "TLDL_CUDA_ARCHS=75;80;86;89;90"
+          # TLDL_CUDA_ARCHS is a workflow `env:` (see top) so the `target/`
+          # cache key can reference it via the `env:` context — it is NOT
+          # persisted here (a GITHUB_ENV var is invisible to `${{ env.* }}`).
+          # build.rs reads it from the process env when TLDL_GPU=cuda.
 
 
       # Stage the GPU runtime libs (F10). The binary HARD-imports
@@ -730,6 +753,24 @@ jobs:
       # `cargo build --bins` compiles `tldl` + `tldl-llm` (both `[[bin]]`); the
       # bundler ships `tldl-llm` next to the main exe (auto-bundled — see the
       # note above; no `--config` / no `bundle.externalBin`).
+      # Cache `target/` (Rust deps + the C++ engines from build.rs: whisper +
+      # llama ggml, incl. the nvcc CUDA objects + the Vulkan shader-gen). A
+      # warm cache skips BOTH the ~500-crate Rust dep recompile AND the C++
+      # rebuild (build.rs's `rerun-if-*` gate is unchanged + `out/` is
+      # restored), so a repeat push is a fast incremental build, not a full
+      # 3-4 h one. Key = triple + gpu + archs + Cargo.lock + build.rs +
+      # vendor SHAs (a vendor bump / arch change / build.rs change = a fresh
+      # key). `continue-on-error`: a >10 GB `target/` degrades gracefully
+      # (no cache) rather than breaking the build.
+      - name: Cache target (Rust deps + C++ engines)
+        uses: actions/cache@1bd1e32a3bdc45362d1e726936510720a7c30a57
+        continue-on-error: true
+        with:
+          path: src-tauri/target
+          key: target-v1-${{ matrix.triple }}-${{ matrix.gpu }}-${{ env.TLDL_CUDA_ARCHS }}-${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/build.rs') }}-${{ env.WHISPER_SHA }}-${{ env.LLAMA_SHA }}
+          restore-keys: |
+            target-v1-${{ matrix.triple }}-${{ matrix.gpu }}-
+
       - name: Bundle (tauri build)
         env:
           # Linux AppImage: the `linuxdeploy` tool is itself an AppImage that

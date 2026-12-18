@@ -529,10 +529,11 @@ exe — §5.2; the two dev tools are `required-features=["dev-tools"]`, so a
 release build does not bundle them). Windows enters the
 VS dev shell **`-Arch amd64`** (a bare entry is **x86** by default → the C++
 engines build as x86 → `LNK4272`) to expose
-`cl.exe` / `INCLUDE` / `LIB` and persists **exactly** the **x64 MSVC bin**
-+ the **x64 Windows Kits/SDK bin** on `PATH` (not the whole dev-shell PATH —
-its **X86 MSVC bin** would make CMake's NMake generator build the C++
-engines as x86 → `LNK4272` against the x64 Rust target). CMake + **NMake**
-(the default generator; no Ninja, which only the MinGW target uses),
-mirroring the local `dev-gpu.ps1`. See **ci.md** for the full rationale
-and how to change the pipeline.
+`cl.exe` / `INCLUDE` / `LIB` and persists the dirs the build needs on
+`PATH` — the **x64 MSVC bin**, the **x64 Windows Kits/SDK bin**, and the
+**Ninja** dir (not the whole dev-shell PATH — its **X86 MSVC bin**'s x86
+`cl` would build the C++ engines as x86 → `LNK4272` against the x64 Rust
+target). CMake + the **Ninja** generator (NOT NMake — the NMake generator
+crashed `U1077 … 0x2` in the `vulkan-shaders-gen` subbuild; the GNU target
+also uses Ninja), mirroring the local `dev-gpu.ps1`. See **ci.md** for the
+full rationale and how to change the pipeline.
