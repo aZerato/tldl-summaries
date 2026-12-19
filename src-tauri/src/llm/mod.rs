@@ -252,10 +252,10 @@ fn paragraphs(text: &str) -> Vec<String> {
 /// Cuts a **repetition loop** from the model (the summary re-narrated,
 /// *paraphrasing*, up to `max_tokens` without EOS).
 ///
-/// Even with the chat template (applied on the C shim side, see
+/// Even with the chat template (applied on the C++ shim side, see
 /// `engine.rs`), on some inputs the model re-synthesizes the same content
 /// instead of emitting the EOS. The
-/// repetition penalty of the sampling (see `engine.rs` / C shim) is
+/// repetition penalty of the sampling (see `engine.rs` / C++ shim) is
 /// *token-wise*: it breaks a *word-for-word* repetition loop, not a
 /// **paraphrased** loop (the tokens differ each cycle). The loop is
 /// therefore detected **after** generation, on the text structure: the

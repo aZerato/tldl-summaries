@@ -1,7 +1,7 @@
 //! Build script: compiles whisper.cpp (static libs `whisper` + `ggml` via CMake)
-//! and the C shim (`c/tldl_whisper_shim.c`), then llama.cpp (b10884: static
+//! and the C++ shim (`c/tldl_whisper_shim.cpp`), then llama.cpp (b10884: static
 //! lib `llama` + its `ggml*` archives via a CMake wrapper, and the shim
-//! `c/tldl_llama_shim.c`).
+//! `c/tldl_llama_shim.cpp`).
 //!
 //! The *linking* directives (which archives end up in which binary)
 //! are NOT here: a build script applies to all targets of the package,
@@ -177,11 +177,11 @@ fn main() {
     let mut llama_build_dir = out.join("llama-build");
 
     // Rebuild of the build script if the C sources / the CMake config move.
-    println!("cargo:rerun-if-changed={}", manifest.join("c/tldl_whisper_shim.c").display());
+    println!("cargo:rerun-if-changed={}", manifest.join("c/tldl_whisper_shim.cpp").display());
     println!("cargo:rerun-if-changed={}", src.join("include/whisper.h").display());
     println!("cargo:rerun-if-changed={}", src.join("CMakeLists.txt").display());
     let llama_src = repo_root.join("vendor/llama.cpp");
-    println!("cargo:rerun-if-changed={}", manifest.join("c/tldl_llama_shim.c").display());
+    println!("cargo:rerun-if-changed={}", manifest.join("c/tldl_llama_shim.cpp").display());
     println!("cargo:rerun-if-changed={}", llama_src.join("include/llama.h").display());
     println!("cargo:rerun-if-changed={}", llama_src.join("CMakeLists.txt").display());
 
@@ -225,9 +225,12 @@ fn main() {
 
     build_whisper(&src, &build_dir, &toolchain, &gpu).expect("build CMake de whisper.cpp en échec");
 
-    // The C shim (flat API for Rust) — compiled by `cc`.
+    // The C++ shim (flat API for Rust) — compiled by `cc` as C++ (`.cpp`).
+    // C++ (not C) so the shim can `try/catch` the C++ exceptions of
+    // whisper.cpp/ggml at the FFI boundary (else `0xC000001D` hard crash);
+    // the exported functions keep C linkage (`extern "C"`, cf. the shim).
     let mut b = cc::Build::new();
-    b.file(manifest.join("c/tldl_whisper_shim.c"));
+    b.file(manifest.join("c/tldl_whisper_shim.cpp"));
     b.include(src.join("include"));
     // whisper.h includes ggml.h.
     b.include(src.join("ggml/include"));
@@ -235,8 +238,18 @@ fn main() {
     if let Some(gcc) = gnu_gcc() {
         b.compiler(gcc);
     }
+    // MSVC only: pin standard C++ exception handling at the FFI boundary.
+    // The shim's `try/catch` only fires if C++ exceptions are ENABLED for
+    // its TU — else a `std::bad_alloc` / OOM in whisper.cpp/ggml unwinds
+    // across the FFI → hard `0xC000001D` crash (exactly the bug this guard
+    // fixes). `/EHsc` is the MSVC default for C++, but a silent `try/catch`
+    // that never fires is precisely the failure mode we must not ship; pin
+    // it explicitly. (MSVC-only: `/EHsc` is a cl flag — GCC/Clang reject it.)
+    if toolchain == Toolchain::Msvc {
+        b.flag("/EHsc");
+    }
     b.try_compile("tldl_whisper_shim")
-        .expect("compilation du shim C échouée");
+        .expect("compilation du shim C++ échouée");
 
     // Archives produced by CMake: whisper (src/), ggml + ggml-base +
     // ggml-cpu (ggml/src/). Under GCC they come out WITHOUT the `lib`
@@ -411,10 +424,20 @@ fn build_llama(
         "add_subdirectory(\"{}\" \"${{CMAKE_BINARY_DIR}}/llama-excl\")\n",
         f(src)
     ));
+    // MSVC: pin standard C++ exception handling on the SHIM target only —
+    // its `try/catch` only fires if C++ exceptions are enabled for its TU
+    // (else a `std::bad_alloc`/OOM in llama.cpp/ggml unwinds across the FFI
+    // -> a hard `0xC000001D` crash). `/EHsc` is the MSVC default for C++;
+    // pinned explicitly (a silent `try/catch` is the failure we must not
+    // ship). Scoped to THIS target: the `llama`/`ggml` archives already
+    // throw under the MSVC default and need no flag (no needless rebuild).
     cml.push_str(&format!(
         "add_library(tldl_llama_shim STATIC \"{}\")\n\
-         target_link_libraries(tldl_llama_shim PRIVATE llama)\n",
-        f(manifest.join("c/tldl_llama_shim.c").as_path())
+         target_link_libraries(tldl_llama_shim PRIVATE llama)\n\
+         if (MSVC)\n\
+             target_compile_options(tldl_llama_shim PRIVATE /EHsc)\n\
+         endif()\n",
+        f(manifest.join("c/tldl_llama_shim.cpp").as_path())
     ));
     std::fs::write(wrapper.join("CMakeLists.txt"), cml)
         .map_err(|e| format!("écriture du wrapper CMake impossible : {e}"))?;
