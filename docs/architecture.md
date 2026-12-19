@@ -43,8 +43,8 @@ locally: no Internet, no cloud.
 ```
 tldl-summaries/
 ├─ src-tauri/                 # noyau Rust
-│  ├─ build.rs                # CMake (whisper.cpp + llama.cpp) + shims C
-│  ├─ c/                      # shims C (API plate)
+│  ├─ build.rs                # CMake (whisper.cpp + llama.cpp) + shims C++
+│  ├─ c/                      # shims C++ (API plate)
 │  └─ src/
 │     ├─ tldl_llm_bin.rs     # binaire tldl-llm (moteur LLM, §5.2)
 │     ├─ engine.rs           # moteur llama.cpp (FFI) — compilé par tldl-llm seul
@@ -169,12 +169,12 @@ never concurrent (§5).
 - **Degradation**: any LLM error (startup, loading, context,
   crash) does not lose the transcription → banner
   (`PipelineOutput.summary_error`).
-- **Sampling** (C shim): temperature 0.3, top_p 0.95, fixed seed
+- **Sampling** (C++ shim): temperature 0.3, top_p 0.95, fixed seed
   0, **repetition penalty 1.2** (window 64 tokens; freq/present at
   0). Without it, the model re-recites the same block up to `max_tokens`
   without EOS; the *paraphrased* loop is cut afterwards by
   `truncate_repetition` (paragraph similarity, `llm/mod.rs`).
-- **Chat template** (C shim): the prompt is the `user` message of a
+- **Chat template** (C++ shim): the prompt is the `user` message of a
   one-message dialogue, formatted **before tokenization** by
   `llama_chat_apply_template` in the model's training format —
   the model *responds* rather than *completes*, EOS comes out naturally.
@@ -183,7 +183,7 @@ never concurrent (§5).
   (ChatML type, Qwen2.5 case), the predefined template `"chatml"` (list
   of b10884, no Jinja); else the prompt as is (legacy path). Buffer
   2× the message; overflow → reallocation + re-apply.
-- **`n_batch` = `n_ctx`** (C shim): the whole prompt must fit in a
+- **`n_batch` = `n_ctx`** (C++ shim): the whole prompt must fit in a
   single `llama_decode`; the default 512 used to crash `tldl-llm` on a
   long transcription (≈ 3–4k tokens,
   `GGML_ASSERT(n_tokens_all <= n_batch)`). Validated in the app: CPU
@@ -318,7 +318,7 @@ C/C++ toolchain (the engines are vendored and compiled locally).
   `vulkan-shaders-gen` ExternalProject "working compiler" test
   (`C1083: Cannot open compiler generated file`); the other toolchains
   (GNU/GCC/Apple) have no such limit and keep the original `OUT_DIR` dirs.
-  Compiles the two C shims (`src-tauri/c/`), emits the link directives.
+  Compiles the two C++ shims (`src-tauri/c/`), emits the link directives.
   Without
   CMake/compiler, `cargo check` passes but the final binary will miss
   symbols (explicit link failure).
@@ -327,12 +327,27 @@ C/C++ toolchain (the engines are vendored and compiled locally).
   space. The GPU archives (`ggml-cuda`…; `tldl_ggml-cuda`…) are
   linked under `#[cfg(tldl_gpu_*)]`, emitted only when `TLDL_GPU`
   made them compile (F10).
-- The C shim fills `whisper_context_params` / `whisper_full_params`
+- The C++ shim fills `whisper_context_params` / `whisper_full_params`
   on the C side (internal structs not stable) and only exposes to Rust a
   flat API: init / transcribe (PCM s16 16 kHz mono) / progress 0..100 /
   segments (text + t0/t1 in centiseconds) / detected language
   (`whisper_full()` only takes f32 → s16→f32 conversion in the
   shim, freed after the call).
+- **C++ (not C) — exception guard**: both shims are C++ so they can
+  `try/catch` the C++ exceptions of whisper.cpp/ggml (ASR) and
+  llama.cpp/ggml (LLM) at the FFI boundary. An *uncaught* C++ exception
+  (e.g. `std::bad_alloc` on a corrupt model, a GPU device init, an OOM in
+  `whisper_full` / `llama_decode`) unwinding across the C→Rust FFI is UB:
+  on Windows the SEH finds no valid disposition →
+  `STATUS_INVALID_DISPOSITION` (`0xC000001D`) → a hard crash with *no*
+  message. The guard converts it to a *handled* error: the shim returns
+  NULL / -1 and stores the message in a per-engine `tldl_*_last_error`
+  (cleared at the start of each guarded call), which the Rust side
+  surfaces to the UI (the *message*, not a silent crash). Exported fns
+  keep **C** linkage (`extern "C"`) — as plain C++ they would be
+  name-mangled and the link would fail. `/EHsc` (MSVC) pins standard C++
+  exception handling on each shim so the `try/catch` cannot silently fail
+  to fire.
 - **GPU optional (F10)**: `TLDL_GPU` is a comma-separated **set** of
   backends (`cpu` | `cuda` | `metal` | `vulkan`); the CPU base is
   *always* compiled and each set member adds its backend on top

@@ -1,5 +1,5 @@
-//! LLM engine (llama.cpp b10884) — FFI to the C shim
-//! (`c/tldl_llama_shim.c`).
+//! LLM engine (llama.cpp b10884) — FFI to the C++ shim
+//! (`c/tldl_llama_shim.cpp`).
 //!
 //! Compiled **only** by the `tldl-llm` binary
 //! (`src/tldl_llm_bin.rs`): the LLM runs in a dedicated process, not in the
@@ -34,6 +34,21 @@ pub struct Engine {
 }
 
 impl Engine {
+    /// Reads the last C++ exception caught at the FFI boundary ("" if none).
+    /// The shim is C++ so it can `try/catch` llama.cpp/ggml exceptions (else
+    /// an uncaught one unwinds across the FFI → a hard `0xC000001D` crash in
+    /// `tldl-llm`); this surfaces the *message* to the caller.
+    fn last_error() -> String {
+        let mut buf = vec![0u8; 1024];
+        let len = unsafe {
+            ffi::tldl_llama_last_error(buf.as_mut_ptr() as *mut c_char, buf.len() as c_int)
+        };
+        if len <= 0 {
+            return String::new();
+        }
+        String::from_utf8_lossy(&buf[..(len as usize).min(buf.len())]).trim().to_string()
+    }
+
     /// Loads a GGUF. `model_path`: path of the `.gguf` file;
     /// `n_gpu_layers`: `-1` = GPU (all layers), `0` = CPU (F10).
     pub fn load(model_path: &str, n_gpu_layers: c_int) -> Result<Self, String> {
@@ -98,7 +113,15 @@ impl Engine {
             )
         };
         if n < 0 {
-            return Err("llama.cpp : génération échouée".into());
+            // A C++ exception was caught at the FFI boundary (decode OOM /
+            // tokenization / …): surface the *message* (else a hard crash in
+            // `tldl-llm`).
+            let e = Self::last_error();
+            return Err(if e.is_empty() {
+                "llama.cpp : génération échouée".into()
+            } else {
+                format!("llama.cpp : génération échouée : {e}")
+            });
         }
         if n == 0 {
             return Err(
@@ -129,7 +152,7 @@ extern "C" fn progress_cb(produced: c_int, max: c_int, user: *mut c_void) {
     }
 }
 
-/// FFI declarations (shim `c/tldl_llama_shim.c`).
+/// FFI declarations (shim `c/tldl_llama_shim.cpp`).
 mod ffi {
     use std::os::raw::{c_char, c_int, c_void};
 
@@ -164,5 +187,10 @@ mod ffi {
             cb: Option<extern "C" fn(c_int, c_int, *mut c_void)>,
             user: *mut c_void,
         ) -> c_int;
+        // Last C++ exception caught at the FFI boundary (the shim is C++ to
+        // `try/catch` llama.cpp/ggml exceptions — else a hard `0xC000001D`
+        // crash in `tldl-llm`). Read after a -1 generate to surface the
+        // *message* instead of a silent crash.
+        pub fn tldl_llama_last_error(buf: *mut c_char, buf_len: c_int) -> c_int;
     }
 }

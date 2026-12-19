@@ -1,6 +1,6 @@
 //! ASR — transcription (whisper.cpp, ADR-002).
 //!
-//! Wiring: C shim (`c/tldl_whisper_shim.c`) + static `whisper` and `ggml`
+//! Wiring: C++ shim (`c/tldl_whisper_shim.cpp`) + static `whisper` and `ggml`
 //! libs compiled by CMake in `build.rs`.
 //!
 //! Input audio: WAV PCM s16 16 kHz mono, produced by `media::to_wav_16k`.
@@ -96,6 +96,11 @@ mod ffi {
             buf_len: c_int,
         ) -> c_int;
         pub fn tldl_whisper_lang_str(w: *const TldlWhisper, buf: *mut c_char, buf_len: c_int) -> c_int;
+        // Last C++ exception caught at the FFI boundary (the shim is C++ to
+        // `try/catch` whisper.cpp/ggml exceptions — else a hard `0xC000001D`
+        // crash). Read after a NULL init / a -1 transcribe to surface the
+        // *message* to the UI instead of a silent crash.
+        pub fn tldl_whisper_last_error(buf: *mut c_char, buf_len: c_int) -> c_int;
     }
 }
 use ffi::TldlWhisper;
@@ -185,6 +190,21 @@ struct Engine {
 }
 
 impl Engine {
+    /// Reads the last C++ exception caught at the FFI boundary ("" if none).
+    /// The shim is C++ so it can `try/catch` whisper.cpp/ggml exceptions
+    /// (else an uncaught one unwinds across the FFI → a hard `0xC000001D`
+    /// crash); this surfaces the *message* to the UI instead.
+    fn last_error() -> String {
+        let mut buf = vec![0u8; 1024];
+        let len = unsafe {
+            ffi::tldl_whisper_last_error(buf.as_mut_ptr() as *mut c_char, buf.len() as c_int)
+        };
+        if len <= 0 {
+            return String::new();
+        }
+        String::from_utf8_lossy(&buf[..(len as usize).min(buf.len())]).trim().to_string()
+    }
+
     fn load(model: &Path, use_gpu: bool) -> Result<Self, String> {
         // Nul-terminated path: the C side expects a `char*`, not a slice.
         let cpath = std::ffi::CString::new(model.to_string_lossy().into_owned())
@@ -193,13 +213,19 @@ impl Engine {
             ffi::tldl_whisper_init(cpath.as_ptr(), use_gpu as c_int, 0)
         };
         if ptr.is_null() {
-            Err(format!(
-                "whisper : chargement du modèle impossible — {}",
-                model.display()
-            ))
-        } else {
-            Ok(Self { ptr })
+            // A C++ exception was caught at the FFI boundary (or a load
+            // failure): surface the *message* (else a hard `0xC000001D`
+            // crash) — it tells the root cause (bad/corrupt model, GPU
+            // device init, OOM).
+            let e = Self::last_error();
+            let detail = if e.is_empty() { String::new() } else { format!(" ({e})") };
+            return Err(format!(
+                "whisper : chargement du modèle impossible — {}{}",
+                model.display(),
+                detail
+            ));
         }
+        Ok(Self { ptr })
     }
 
     /// Runs the transcription (blocking — call on a dedicated thread).
@@ -222,10 +248,16 @@ impl Engine {
             )
         };
         if code != 0 {
-            Err(format!("whisper_full a échoué (code {code})"))
-        } else {
-            Ok(())
+            // A C++ exception was caught at the FFI boundary (decode OOM /
+            // tokenization / …): surface the *message* (else a hard crash).
+            let e = Self::last_error();
+            return Err(if e.is_empty() {
+                format!("whisper_full a échoué (code {code})")
+            } else {
+                format!("whisper_full a échoué (code {code}) : {e}")
+            });
         }
+        Ok(())
     }
 
     /// Segments + language + full text, once `transcribe` is done.

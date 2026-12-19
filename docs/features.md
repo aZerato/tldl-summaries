@@ -60,7 +60,7 @@ Statuses: ✅ done · 🔧 in progress · 📋 to do · ⏳ to validate · 💡 
 - Regenerable (button `recommencer` — "re-run"); adjustable temperature.
 - **Dialog formatting** (fix carry LLM): the prompt is formatted as
   the `user` message in the model's training template, **before
-  tokenization** (C shim — architecture §5.2): the model *responds*
+  tokenization** (C++ shim — architecture §5.2): the model *responds*
   rather than completing — no meta-preamble, EOS comes out naturally,
   the `10 phrases maximum` constraint holds. Real E2E pass
   `tldl-e2e llm` (real model, CPU, **long** transcription ≈ 700
@@ -602,7 +602,7 @@ drives everything — the **ASR bias** (F3), the **summary prompt** (F4) and the
   (previously omitted) → `pipeline::re_summary` → `llm::summarize` — a
   re-summary follows the language selected at re-summary time.
 - **ASR unchanged**: same original semantics — `config.language` →
-  `AsrConfig.language` → C shim (`tldl_whisper_transcribe_s16`), empty
+  `AsrConfig.language` → C++ shim (`tldl_whisper_transcribe_s16`), empty
   string = auto; already validated E2E (`TLDL_E2E_LANG`).
 - **Status**: code in place (backend `llm`/`pipeline`/`commands` + 4
   unit tests of the prompt per language; frontend `src/i18n.ts` + all
